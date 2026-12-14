@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geokit"
+version = "0.5.0"
+description = "Technical SEO, AI search and GEO toolkit: site audit, AI crawler access, entity checks, AI visibility tracking, accuracy audits and AI bot log analysis."
+requires-python = ">=3.10"
+dependencies = [
+  "requests>=2.31",
+  "beautifulsoup4>=4.12",
+  "lxml>=5",
+  "PyYAML>=6",
+  "Jinja2>=3.1",
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+]
+
+[project.optional-dependencies]
+claude = ["anthropic>=1.0"]
+dev = ["pytest>=8", "httpx2"]
+
+[project.scripts]
+geokit = "geokit.cli:main"
+
+[tool.setuptools]
+packages = ["geokit"]
+
+[tool.setuptools.package-data]
+geokit = ["templates/*.html", "web/**/*"]

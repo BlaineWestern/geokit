@@ -1,0 +1,18 @@
+brand:
+  name: Acme Search
+  aliases: [Acme]
+  domains: [acmesearch.co.uk]
+competitors:
+  - name: Rivalco
+    domains: [rivalco.com]
+  - name: Bigco
+    domains: [bigco.com]
+engines:
+  replay:
+    type: replay
+    path: tests/replay_answers.json
+prompts:
+  - text: best GEO agency in Brighton
+    tags: [local]
+  - text: who can help my brand appear in ChatGPT
+    tags: [ai-visibility]

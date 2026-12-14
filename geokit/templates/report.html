@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ title }}</title>
+<style>
+:root{--ink:#1b1f24;--muted:#5d6670;--line:#e3e6ea;--bg:#fafbfc;--good:#1f7a4d;--warn:#a86200;--bad:#b3261e;--accent:#2d5bd7}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+main{max-width:1080px;margin:0 auto;padding:32px 20px 80px}h1{font-size:28px;margin:0 0 4px}h2{font-size:21px;margin:40px 0 10px;padding-top:16px;border-top:1px solid var(--line)}
+h3{font-size:16px;margin:22px 0 8px}.muted{color:var(--muted)}.tiles{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
+.tile{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 16px;min-width:150px}.tile b{display:block;font-size:24px}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:14px;margin:6px 0 14px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#f2f4f7;font-weight:600}
+td.n{text-align:right;font-variant-numeric:tabular-nums}.bar{height:8px;background:#e8ecf3;border-radius:4px;min-width:80px}.bar i{display:block;height:8px;background:var(--accent);border-radius:4px}
+.sev-error,.v-blocked,.v-incorrect{color:var(--bad);font-weight:600}.sev-warning,.v-reduced,.v-outdated{color:var(--warn);font-weight:600}.sev-notice{color:var(--muted)}.v-ok,.v-correct{color:var(--good)}
+ul.recs li{margin:4px 0}.brand td{background:#f3f6fd;font-weight:600}code{font-size:13px}a{color:var(--accent)}
+.url{word-break:break-all;font-size:13px}
+.brandbar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:14px;margin-bottom:18px;border-bottom:3px solid {{ b.color or "#1b1f24" }}}
+.brandbar img{max-height:44px;max-width:220px}.brandbar .who{text-align:right;font-size:13px;color:var(--muted)}
+.filters{font-size:13px;color:var(--muted);margin-top:4px}
+@page{size:A4;margin:16mm 12mm}@media print{body{background:#fff}main{padding:0;max-width:none}h2{break-before:auto;break-after:avoid}tr,.tile{break-inside:avoid}h3{break-after:avoid}a{color:inherit;text-decoration:none}}
+.v-pass{color:var(--good);font-weight:600}.v-warn{color:var(--warn);font-weight:600}.v-fail{color:var(--bad);font-weight:600}.v-manual{color:var(--muted)}
+</style></head><body><main>
+{% if b.logo or b.client or b.agency %}<div class="brandbar">
+  <div>{% if b.logo %}<img src="{{ b.logo }}" alt="{{ b.client or 'Client' }} logo">{% else %}<b>{{ b.client }}</b>{% endif %}</div>
+  <div class="who">{% if b.client %}Prepared for {{ b.client }}{% endif %}{% if b.agency %}<br>by {{ b.agency }}{% endif %}</div>
+</div>{% endif %}
+<h1>{{ title }}</h1><div class="muted">Generated {{ generated }}{% if not b.agency %} with geokit{% endif %}</div>
+{% if filters %}<div class="filters">This report covers: {{ filters }}</div>{% endif %}
+
+{% for k in s.checklist or [] %}
+<h2>GEO checklist · <span class="url">{{ k.url }}</span></h2>
+<div class="tiles"><div class="tile"><b>{{ k.summary.score }}/100</b>Checklist score</div><div class="tile"><b>{{ k.summary.fail }}</b>Fail</div><div class="tile"><b>{{ k.summary.warn }}</b>Warn</div><div class="tile"><b>{{ k.summary.pass }}</b>Pass</div><div class="tile"><b>{{ k.summary.manual }}</b>Needs a person</div></div>
+{% for sec in k.summary.by_section %}<h3>{{ sec }}</h3>
+<table><tr><th>Status</th><th>Check</th><th>Finding</th><th>What to do</th></tr>
+{% for st in ["fail","warn","manual","pass"] %}{% for i in k.checklist if i.section == sec and i.status == st %}<tr><td class="v-{{ i.status }}">{{ i.status }}</td><td>{{ i.check }}</td><td class="muted">{{ i.detail }}</td><td>{{ i.fix }}</td></tr>{% endfor %}{% endfor %}
+</table>{% endfor %}
+{% endfor %}
+
+{% for a in s.ai_access or [] %}
+<h2>AI crawler access · {{ a.url }}</h2>
+<div class="tiles"><div class="tile"><b>{{ a.score }}/100</b>AI access score</div>
+<div class="tile"><b>{{ a.raw_html.word_count }}</b>words without JavaScript</div>
+<div class="tile"><b>{{ "Yes" if a.llms_txt["llms.txt"].present else "No" }}</b>llms.txt</div>
+{% if a.common_crawl and a.common_crawl.checked %}<div class="tile"><b>{{ a.common_crawl.captures }}{{ "+" if a.common_crawl.capped_at_1000 }}</b>Common Crawl pages</div>{% endif %}</div>
+<ul class="recs">{% for r in a.recommendations %}<li>{{ r }}</li>{% endfor %}</ul>
+<h3>Live fetch by crawler</h3>
+<table><tr><th>Crawler</th><th>Vendor</th><th>Purpose</th><th>HTTP</th><th class="n">KB</th><th>Result</th><th>robots.txt</th></tr>
+{% set rob = {} %}{% for r in a.robots %}{% set _ = rob.update({r.bot: r}) %}{% endfor %}
+{% for p in a.probes %}<tr><td>{{ p.bot }}</td><td>{{ p.vendor or "" }}</td><td>{{ p.purpose or "" }}</td><td>{{ p.status }}</td><td class="n">{{ (p.bytes/1024)|round(1) }}</td>
+<td class="v-{{ p.verdict }}">{{ p.verdict }}</td><td>{% if rob[p.bot] %}{{ "allowed" if rob[p.bot].allowed_all else "blocked" }}{% endif %}</td></tr>{% endfor %}
+{% for r in a.robots if not r.bot in a.probes|map(attribute="bot")|list %}<tr><td>{{ r.bot }}</td><td>{{ r.vendor }}</td><td>{{ r.purpose }}</td><td></td><td></td><td class="muted">robots token only</td><td>{{ "allowed" if r.allowed_all else "blocked" }}</td></tr>{% endfor %}
+</table>
+<h3>Entity basics</h3><p>Organization schema: <b>{{ "yes" if a.entity.organization_schema else "no" }}</b> · sameAs links: {{ a.entity.same_as|length }} · schema types: {{ a.entity.schema_types|join(", ") or "none" }}</p>
+{% endfor %}
+
+{% for v in s.visibility or [] %}
+<h2>AI visibility · {{ v.brand }}</h2><div class="muted">Run {{ v.ran_at }} · {{ v.records|length }} answers</div>
+{% for engine, blk in v.summary.by_engine.items() %}
+<h3>{{ "All engines" if engine == "all" else engine|capitalize }} ({{ blk.answers }} answers)</h3>
+<table><tr><th>Name</th><th>Mentioned</th><th></th><th>Avg position</th><th>Cited</th><th>Share of voice</th><th class="n">Fan-out RRF</th></tr>
+{% for e in blk.entities %}<tr class="{{ 'brand' if e.is_brand }}"><td>{{ e.name }}</td><td class="n">{{ e.mention_rate|pct }}</td>
+<td><div class="bar"><i style="width:{{ (e.mention_rate*100)|round }}%"></i></div></td><td class="n">{{ e.avg_position or "–" }}</td>
+<td class="n">{{ e.citation_rate|pct }}</td><td class="n">{{ e.share_of_voice|pct }}</td><td class="n">{{ e.rrf_total }}</td></tr>{% endfor %}</table>
+{% endfor %}
+{% if v.summary.prompts_brand_missing %}<h3>Prompts where {{ v.brand }} is missing</h3><ul>{% for p in v.summary.prompts_brand_missing %}<li>{{ p }}</li>{% endfor %}</ul>{% endif %}
+{% if v.summary.competitors_winning_when_brand_missing %}<p>Named instead: {% for n,c in v.summary.competitors_winning_when_brand_missing %}{{ n }} ({{ c }}){{ ", " if not loop.last }}{% endfor %}</p>{% endif %}
+<h3>Domains AI engines cite most (digital PR targets)</h3>
+<table><tr><th>Domain</th><th class="n">Answers citing it</th></tr>{% for d,c in v.summary.top_cited_domains[:20] %}<tr><td>{{ d }}</td><td class="n">{{ c }}</td></tr>{% endfor %}</table>
+{% if v.summary.brand_pages_cited %}<h3>{{ v.brand }} pages cited</h3><table>{% for u,c in v.summary.brand_pages_cited %}<tr><td class="url">{{ u }}</td><td class="n">{{ c }}</td></tr>{% endfor %}</table>{% endif %}
+{% if v.summary.top_fanout_queries %}<h3>Fan-out queries engines ran</h3><table><tr><th>Query</th><th class="n">Times</th></tr>{% for q,c in v.summary.top_fanout_queries[:25] %}<tr><td>{{ q }}</td><td class="n">{{ c }}</td></tr>{% endfor %}</table>{% endif %}
+{% if v.summary.sentiment %}<p>Sentiment toward {{ v.brand }}: {% for k,c in v.summary.sentiment.items() %}{{ k }} {{ c }}{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}
+{% if v.summary.errors %}<p class="muted">{{ v.summary.errors|length }} engine calls failed (see JSON).</p>{% endif %}
+{% endfor %}
+
+{% for x in s.accuracy or [] %}
+<h2>AI accuracy · {{ x.brand }}</h2>
+<div class="tiles"><div class="tile"><b>{{ x.summary.accuracy_rate|pct }}</b>claims correct</div><div class="tile"><b>{{ x.summary.error_rate|pct }}</b>wrong or outdated</div><div class="tile"><b>{{ x.summary.claims_checked }}</b>claims checked</div></div>
+{% if x.problems %}<table><tr><th>Engine</th><th>Claim</th><th>Verdict</th><th>Correction</th><th>Sources cited</th></tr>
+{% for p in x.problems %}<tr><td>{{ p.engine }}</td><td>{{ p.claim }}</td><td class="v-{{ p.verdict }}">{{ p.verdict }} · {{ p.severity }}</td><td>{{ p.correction }}</td><td class="url">{{ p.sources|join(", ") }}</td></tr>{% endfor %}</table>{% endif %}
+{% endfor %}
+
+{% for en in s.entity or [] %}
+<h2>Entity · {{ en.brand }}</h2>
+<ul class="recs">{% for r in en.recommendations %}<li>{{ r }}</li>{% endfor %}</ul>
+{% if en.profiles %}<table><tr><th>Profile</th><th>URL</th><th>Status</th></tr>{% for p in en.profiles %}<tr><td>{{ p.type }}</td><td class="url">{{ p.url }}</td><td class="{{ 'v-ok' if p.ok else 'v-blocked' }}">{{ p.status }}</td></tr>{% endfor %}</table>{% endif %}
+{% if en.wikidata.match %}<p>Wikidata: <a href="https://www.wikidata.org/wiki/{{ en.wikidata.match.id }}">{{ en.wikidata.match.id }}</a> · {{ en.wikidata.match.description }} · Wikipedia: {{ en.wikidata.match.wikipedia or "none" }}</p>{% endif %}
+{% endfor %}
+
+{% for c in s.content or [] %}
+<h2>On-page GEO · <span class="url">{{ c.url }}</span></h2>
+<div class="tiles"><div class="tile"><b>{{ c.structure_score }}/100</b>Structure</div>{% if c.fanout %}<div class="tile"><b>{{ c.fanout.coverage_rate|pct }}</b>Fan-out coverage</div>{% endif %}</div>
+<table>{% for k in c.checks %}<tr><td>{{ k.check }}</td><td class="{{ 'v-ok' if k.pass else 'v-blocked' }}">{{ "pass" if k.pass else "fail" }}</td></tr>{% endfor %}</table>
+{% if c.fanout %}<p>{{ c.fanout.summary }}</p><table><tr><th>Sub-query</th><th>Coverage</th><th>Fix</th></tr>{% for q in c.fanout.subqueries %}<tr><td>{{ q.query }}</td><td class="v-{{ {'answered':'ok','partial':'reduced','missing':'blocked'}[q.coverage] }}">{{ q.coverage }}</td><td>{{ q.fix }}</td></tr>{% endfor %}</table>{% endif %}
+{% endfor %}
+
+{% for au in s.audit or [] %}
+<h2>Technical SEO audit · {{ au.start_url }}</h2>
+<div class="tiles"><div class="tile"><b>{{ au.summary.health_score }}/100</b>Health</div><div class="tile"><b>{{ au.summary.html_pages }}</b>HTML pages</div>
+<div class="tile"><b>{{ au.summary.issues.error or 0 }}</b>errors</div><div class="tile"><b>{{ au.summary.issues.warning or 0 }}</b>warnings</div><div class="tile"><b>{{ au.summary.sitemap_urls }}</b>sitemap URLs</div></div>
+<h3>Issue types</h3><table><tr><th>Issue</th><th class="n">Count</th></tr>{% for k,c in au.issue_counts.items() %}<tr><td><code>{{ k }}</code></td><td class="n">{{ c }}</td></tr>{% endfor %}</table>
+<h3>Schema types found</h3><p>{% for k,c in au.summary.schema_types.items() %}{{ k }} ({{ c }}){{ ", " if not loop.last }}{% else %}None{% endfor %}</p>
+<h3>Top issues</h3><table><tr><th>Severity</th><th>Issue</th><th>URL</th></tr>{% for i in au.issues[:150] %}<tr><td class="sev-{{ i.severity }}">{{ i.severity }}</td><td>{{ i.message }}</td><td class="url">{{ i.url or "" }}</td></tr>{% endfor %}</table>
+{% endfor %}
+
+{% for l in s.logs or [] %}
+<h2>AI bots in server logs</h2>
+<div class="tiles"><div class="tile"><b>{{ l.ai_bot_hits }}</b>AI bot hits</div>{% for k,c in l.hits_by_purpose.items() %}<div class="tile"><b>{{ c }}</b>{{ k }}</div>{% endfor %}</div>
+<table><tr><th>Bot</th><th class="n">Hits</th><th>Status mix</th></tr>{% for b,c in l.hits_by_bot %}<tr><td>{{ b }}</td><td class="n">{{ c }}</td><td>{% for st,n in l.status_by_bot[b].items() %}{{ st }}: {{ n }} {% endfor %}</td></tr>{% endfor %}</table>
+{% if l.crawl_join %}<h3>Indexable pages each bot fetched ({{ l.crawl_join.indexable_pages }} in the crawl)</h3>
+<table><tr><th>Bot</th><th class="n">Coverage</th><th>Never fetched (first 10)</th></tr>{% for b,j in l.crawl_join.by_bot.items() %}<tr><td>{{ b }}</td><td class="n">{{ j.coverage|pct }}</td><td class="url">{{ j.never_fetched[:10]|join(", ") }}</td></tr>{% endfor %}</table>{% endif %}
+<p class="muted">{{ l.note }}</p>
+{% endfor %}
+{% for g in s.gsc or [] %}
+<h2>Search Console prompt mining</h2>
+<div class="tiles"><div class="tile"><b>{{ g.total_queries }}</b>Queries</div><div class="tile"><b>{{ g.total_clicks }}</b>Clicks</div><div class="tile"><b>{{ g.suggested_prompts|length }}</b>Prompts to track</div></div>
+<table><tr><th>Group</th><th class="n">Queries</th><th class="n">Clicks</th><th class="n">Share of clicks</th><th>What to do</th></tr>{% for r in g.groups %}<tr><td>{{ r.group|replace("_"," ") }}</td><td class="n">{{ r.queries }}</td><td class="n">{{ r.clicks }}</td><td class="n">{{ r.click_share|pct }}</td><td>{{ r.action }}</td></tr>{% endfor %}</table>
+{% if g.suggested_prompts %}<h3>Suggested prompts</h3><ul>{% for p in g.suggested_prompts %}<li>{{ p.text }} <span class="muted">({{ p.tags[1] }})</span></li>{% endfor %}</ul>{% endif %}
+{% if g.low_ctr_queries %}<h3>Seen but not clicked (under 1% CTR)</h3><table>{% for q in g.low_ctr_queries %}<tr><td>{{ q.query }}</td><td class="n">{{ q.impressions }}</td></tr>{% endfor %}</table>{% endif %}
+{% endfor %}
+
+{% for t in s.pr_targets or [] %}
+<h2>AiPR targets · {{ t.brand }}</h2>
+<p class="muted">Sites AI engines cite for the tracked prompts, without your own or competitor sites.</p>
+<table><tr><th>Site</th><th>Type</th><th class="n">Cited</th><th>Priority</th><th>Top page</th></tr>{% for r in t.targets %}<tr><td>{{ r.domain }}</td><td>{{ r.type }}</td><td class="n">{{ r.citations }}</td><td class="v-{{ {'high':'fail','medium':'warn','low':'pass'}.get(r.priority, 'manual') }}">{{ r.priority or "not checked" }}</td><td class="url">{{ r.urls[0].url if r.urls }}</td></tr>{% endfor %}</table>
+{% if t.briefs %}<h3>Pitch angles</h3><table><tr><th>Site</th><th>Angle</th><th>Asset</th></tr>{% for b in t.briefs %}<tr><td>{{ b.domain }}</td><td>{{ b.angle }}</td><td>{{ b.asset }}</td></tr>{% endfor %}</table>{% endif %}
+{% endfor %}
+
+{% for c in s.compare or [] %}
+<h2>GEO experiment · {{ c.label }}</h2>
+<div class="tiles"><div class="tile"><b>{{ c.verdict }}</b>Result</div><div class="tile"><b>{{ c.baseline.ran_at[:10] }}</b>Baseline</div><div class="tile"><b>{{ c.test.ran_at[:10] }}</b>Test</div></div>
+<table><tr><th>Engine</th><th>Brand</th><th class="n">Mentioned</th><th class="n">Cited</th><th class="n">p</th></tr>{% for r in c.rows %}<tr{% if r.is_brand %} class="brand"{% endif %}><td>{{ r.engine }}</td><td>{{ r.name }}</td><td class="n">{{ r.mention_rate[0]|pct }} → {{ r.mention_rate[1]|pct }}</td><td class="n">{{ r.citation_rate[0]|pct }} → {{ r.citation_rate[1]|pct }}</td><td class="n">{{ r.mention_test.p_value if r.mention_test else "–" }}</td></tr>{% endfor %}</table>
+<p class="muted">{{ c.note }}</p>
+{% endfor %}
+
+{% for r in s.referrals or [] %}
+<h2>AI referral traffic (GA4)</h2>
+<div class="tiles"><div class="tile"><b>{{ r.ai_share|pct }}</b>Share of sessions</div><div class="tile"><b>{{ r.ai_sessions }}</b>AI sessions</div><div class="tile"><b>{{ r.ai_conversions }}</b>Conversions</div><div class="tile"><b>{{ r.ai_revenue }}</b>Revenue</div></div>
+<table><tr><th>Assistant</th><th class="n">Sessions</th><th class="n">Conversions</th><th class="n">Revenue</th></tr>{% for a in r.assistants %}<tr><td>{{ a.assistant }}</td><td class="n">{{ a.sessions }}</td><td class="n">{{ a.conversions }}</td><td class="n">{{ a.revenue }}</td></tr>{% endfor %}</table>
+{% endfor %}
+
+{% for w in s.cwv or [] %}
+<h2>Core Web Vitals ({{ w.strategy }})</h2>
+<table><tr><th>Page</th><th>Field</th><th>p75 metrics</th><th class="n">Lab score</th></tr>{% for p in w.pages %}<tr><td class="url">{{ p.url }}</td><td>{{ p.field_overall or "no data" }}</td><td>{% for f in p.field or [] %}{{ f.metric }} {{ f.p75 }}{{ f.unit }} ({{ f.category }}){{ ", " if not loop.last }}{% endfor %}{{ p.error }}</td><td class="n">{{ p.lab.performance_score if p.lab else "–" }}</td></tr>{% endfor %}</table>
+{% endfor %}
+
+{% for r in s.render or [] %}
+<h2>JavaScript render · <span class="url">{{ r.url }}</span></h2>
+<p><b class="v-{{ {'ok':'pass','partial':'warn'}.get(r.verdict, 'fail') }}">{{ r.verdict }}</b> · {{ r.raw_to_rendered_words|pct }} of words visible without JavaScript. {{ r.advice }}</p>
+{% if r.differences %}<table><tr><th>Field</th><th>Raw HTML</th><th>Rendered</th></tr>{% for d in r.differences %}<tr><td>{{ d.field }}</td><td>{{ d.raw }}</td><td>{{ d.rendered }}</td></tr>{% endfor %}</table>{% endif %}
+{% endfor %}
+
+{% for m in s.redirects or [] %}
+<h2>Migration redirects</h2>
+<div class="tiles"><div class="tile"><b>{{ m.passed }}/{{ m.checked }}</b>Passing</div>{% for k,n in m.problem_counts.items() %}<div class="tile"><b>{{ n }}</b>{{ k }}</div>{% endfor %}</div>
+{% set bad = m.results|rejectattr("ok")|list %}{% if bad %}<table><tr><th>Old URL</th><th>Lands on</th><th>Problems</th></tr>{% for r in bad %}<tr><td class="url">{{ r.old }}</td><td class="url">{{ r.final }} ({{ r.status }})</td><td class="v-fail">{{ r.problems|join("; ") }}</td></tr>{% endfor %}</table>{% endif %}
+{% endfor %}
+</main></body></html>

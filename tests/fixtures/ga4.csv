@@ -1,0 +1,9 @@
+# ----------------------------------------
+# Traffic acquisition
+# ----------------------------------------
+Session source / medium,Sessions,Engaged sessions,Key events,Total revenue
+google / organic,1000,600,20,2000
+chatgpt.com / referral,50,40,4,300
+perplexity.ai / referral,20,15,1,50
+claude.ai / referral,10,9,1,0
+(direct) / (none),400,200,5,100

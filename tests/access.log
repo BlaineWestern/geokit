@@ -1,0 +1,5 @@
+1.2.3.4 - - [10/Dec/2026:10:00:00 +0000] "GET / HTTP/1.1" 200 5120 "-" "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+1.2.3.5 - - [10/Dec/2026:10:01:00 +0000] "GET /services?x=1 HTTP/1.1" 200 5120 "-" "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot"
+1.2.3.6 - - [11/Dec/2026:09:00:00 +0000] "GET /old HTTP/1.1" 404 120 "-" "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-SearchBot/1.0; +https://www.anthropic.com)"
+1.2.3.7 - - [11/Dec/2026:09:05:00 +0000] "GET / HTTP/1.1" 200 5120 "-" "Mozilla/5.0 (Windows NT 10.0) Chrome/131"
+garbage line

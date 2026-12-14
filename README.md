@@ -1,0 +1,107 @@
+# geokit
+
+A toolkit for technical SEO, AI search and GEO (generative engine optimisation).
+It covers what agencies such as Propellernet (Ebb), Reboot Online, Seer and
+Brainlabs sell as audits and trackers, plus what SaaS tools such as Profound,
+Peec AI, Scrunch and Semrush's AI toolkit charge for monthly.
+
+| Command | What it does | Needs |
+|---|---|---|
+| `geokit audit URL` | Crawls the site. Checks click depth and inlinks, status codes, redirect chains, indexability, titles, descriptions, H1s, canonicals, hreflang return links, JSON-LD validity and completeness, thin and JavaScript-dependent pages, image alt text, sitemap coverage, orphan pages and slow responses. | nothing |
+| `geokit ai-access URL` | robots.txt rules for 19 AI crawlers (training, search and live fetchers). Fetches the page as each crawler to catch CDN or WAF blocks that robots.txt doesn't show. Also checks llms.txt, whether content is in the raw HTML without JavaScript, Common Crawl presence and Organization schema. Gives a score and fixes. | nothing |
+| `geokit entity URL` | Organization schema and sameAs links, whether those profiles resolve, and Wikidata and Wikipedia lookup. | nothing |
+| `geokit content URL --query Q [--fanout]` | Scores how easy a page is for AI to quote: answer-first intro, question headings, lists, tables, author, dates, schema. With `--fanout`, Claude predicts the sub-queries an engine would run (or uses ones you captured) and grades whether the page answers each. | Claude for `--fanout` |
+| `geokit visibility config.yaml` | Runs your prompt set through Claude, ChatGPT, Gemini and Perplexity with web search on. For the brand and each competitor it measures mention rate, position, citation rate and share of voice. It also records the fan-out queries each engine ran and where you rank in their results (an RRF score), the domains AI engines cite most (digital PR targets), and prompts where competitors win. Use `--judge` for sentiment. History is kept for trends. | an API key per engine |
+| `geokit accuracy config.yaml` | Asks engines about the brand, then has Claude check each claim against your fact sheet. Lists wrong or outdated claims with the sources the engine cited. | Claude plus the engines |
+| `geokit logs access.log[.gz] ...` | Counts AI bot hits in server logs by bot, purpose and day, with top paths and errors. | nothing |
+| `geokit checklist URL [--cwv] [--render]` | Full GEO audit in one go, laid out like an agency LLM audit: technical, on-site, off-site authority and tracking. Each item is pass, warn, fail or manual, with the fix. | nothing (`--render` needs Playwright) |
+| `geokit gsc queries.csv --brand-terms a,b` | Search Console prompt mining. Groups queries into question, how-to, what-is, comparison and long-tail, says what to do for each, suggests prompts to track, and lists high-impression queries nobody clicks. | a GSC export |
+| `geokit pr-targets visibility-*.json [--fetch] [--brief]` | AiPR list: the sites AI engines cite for your prompts, minus you and competitors, typed (listicle, review, forum, publication...). `--fetch` checks which pages name competitors but not you; `--brief` has Claude draft a pitch angle per site. | Claude for `--brief` |
+| `geokit compare before.json after.json` | Before/after GEO experiment. Compares mention and citation rates per engine with a two-proportion test and says improved, got worse or no clear change. | two visibility runs |
+| `geokit referrals ga4.csv` | AI assistant referral sessions, conversions and revenue from a GA4 export, plus the regex for an "AI assistants" channel group. | a GA4 export |
+| `geokit logs ... --audit audit.json` | Adds an SEO log join: per bot, which indexable pages were never fetched and which fetched URLs aren't in the crawl. Logs also break hits down by folder. | an audit JSON |
+| `geokit render URL` | Raw HTML vs the JavaScript-rendered page: words, links, headings, title, canonical, robots and schema. | Playwright |
+| `geokit cwv URL ...` | Core Web Vitals (field LCP, INP, CLS at p75) and the lab score from PageSpeed Insights. | `PSI_API_KEY` for regular use |
+| `geokit redirects map.csv` | Migration check: every old URL should 301 in one hop to the expected new URL, which returns 200. | a CSV of old,new |
+| `geokit gen llms-txt audit.json` | Generators: an llms.txt from a crawl, Organization and WebSite JSON-LD from a config (`gen organization config.yaml`), and a draft FAQPage from a page's question headings (`gen faq URL`). | nothing |
+| `geokit report *.json -o report.html` | Combines any of the outputs above into one HTML report. | nothing |
+| `geokit serve` | Opens the dashboard at http://127.0.0.1:8000. You can run scans, browse results, see the visibility trend and edit brands and prompts. | nothing |
+
+## Install
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[claude]"
+```
+
+## Dashboard
+
+```bash
+geokit serve                      # http://127.0.0.1:8000, data in ./geokit-data
+geokit serve --data-dir ~/geokit-data --port 8080
+```
+
+The layout follows the AI visibility and technical SEO dashboard design: four core pages and an Improve group.
+
+- **Overview**: five scores (AI visibility with a per-model split, share of voice with rank, answer accuracy, technical health, AI crawler access), each with its change, n and one sentence. A trend by model with scans and experiments marked, biggest movers by topic, a competitors by model matrix with Missing/Weak/Shared/Strong filters, the top 5 issues to fix, latest answers and GEO checklist progress. Click any score, bar, point or cell to see the answers behind it.
+- **Run a scan**: one form for every module, with models, runs per prompt (default 3), schedule and an estimate of pages, answers and paid API calls before you start. Queue with live log, schedules, and compare, import and analysis tools.
+- **Results**: Issues (one issue model across modules, with priority, why it matters, how to fix, change since the last scan, status and owner), Answers (run history grid by model and date, each answer with highlights, fan-out queries, sources by owner and accuracy flags), then one tab per module.
+- **Brands & prompts**: brands with aliases and domains, facts with how often answers get them right, prompts with visibility, position and a 6-scan trend. Add prompts by hand, from CSV or from a Search Console import; the bar shows the change in answers per scan before you apply it.
+- **Improve**: Experiments (baseline against a later scan, with a significance test), GEO checklist and Reports (pick scans, export HTML, CSV or JSONL with the current filters stated).
+
+Filters (period or custom dates, compared with the previous scan or with the last scan before the period; models; topics; country; persona) live in the URL, so any view can be bookmarked, shared or saved under Views. The trend chart marks scans, experiments, fixed issues, model version changes and your own notes, and greys out scans with fewer than 8 answers per model. Reports carry your client's name, logo and colour (Reports › Client branding) and export as PDF when Playwright is installed.
+
+**Personas.** Add `personas:` to a config (each with a `name` and a first-person `context`, such as "I'm a marketing director at a 200-person B2B company.") and list them on a prompt under `personas:` (or `all`). Each listed persona asks the prompt with its context first, so you can compare answers by buyer. Run a scan counts these answers in its estimate.
+
+**Logs.** `geokit logs access.log --verify-ips` (or the Access log tool on Run a scan) checks each AI bot visit against the vendor's published IP ranges (OpenAI, Anthropic, Perplexity, Google, Bing, Apple) and counts visits from other IPs as spoofed. AI access then shows when each bot was last seen in your logs.
+
+Filters (period, models, topics) live in the URL, so any view can be bookmarked or shared. To try it with made-up data: `python scripts/seed_demo.py ./demo-data` then `geokit serve --data-dir ./demo-data`.
+
+The dashboard is a Next.js and shadcn/ui app, built ahead of time into `geokit/web`, so running it needs no Node.js. Its source is in `dashboard/`. To change it:
+
+```bash
+cd dashboard && npm install
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8000 npm run dev   # live reload on :3000, with geokit serve running
+npm run build && rm -rf ../geokit/web && cp -r out ../geokit/web
+```
+
+Data lives in the data directory: `runs/` (one JSON file per scan), `configs/` (brand and prompt YAML) and `history/` (visibility trend), plus `issue_state.json`, `experiments.json`, `schedules.json`, `annotations.json` and `branding.json`. Schedules run only while `geokit serve` is running. The dashboard listens only on 127.0.0.1 and has no login. Put it behind authentication before you expose it to a network.
+
+The pages are:
+
+- **Overview:** latest scores, the AI visibility trend by engine, and recent results.
+- **Run a scan:** start any scan and watch its progress.
+- **Results:** filter by type, import JSON files from the command line, and delete results. Each type has its own view, with charts and tables.
+- **Brands and prompts:** create and edit configs.
+
+## Keys
+
+- Claude: `ant auth login` (or set `ANTHROPIC_API_KEY`). The default model is `claude-opus-5-5`; set `GEOKIT_CLAUDE_MODEL` or `engines.claude.model` to change it. If Claude declines a request on safety grounds, the API retries it on a fallback model automatically.
+- ChatGPT: `OPENAI_API_KEY` and a model name in the config.
+- Gemini: `GEMINI_API_KEY` and a model name in the config.
+- Perplexity: `PERPLEXITY_API_KEY` (default model `sonar`).
+
+The audit, ai-access, entity, logs and report commands need no keys.
+
+## Quick start
+
+```bash
+geokit audit https://www.example.co.uk --max-pages 300 -o out/audit.json
+geokit ai-access https://www.example.co.uk -o out/ai-access.json
+geokit entity https://www.example.co.uk -o out/entity.json
+geokit visibility examples/agency-config.yaml --out-dir out --judge
+geokit accuracy examples/agency-config.yaml -o out/accuracy.json
+geokit report out/*.json -o out/report.html --title "Example Ltd: SEO and AI search"
+```
+
+Run `visibility` on a schedule (cron or a CI job, weekly) to build trend history in `visibility-history.jsonl`.
+
+## Notes on method
+
+- **Fan-out queries:** these are the searches an engine runs to build its answer. Claude and ChatGPT return them through the API, along with the ranked results for each. geokit scores where your domain sits with Reciprocal Rank Fusion (k=60), the same idea Propellernet's Ebb uses. Gemini returns the queries but not the ranked results. Perplexity returns neither.
+- **API answers versus app answers:** API answers with web search are close to what people see in the consumer apps, but not the same. Run each prompt several times (`runs_per_prompt`) and track trends rather than single answers.
+- **Crawler probes:** these send each bot's user agent from your IP, not the vendor's. A CDN that checks IP ranges may treat the real bot differently. Confirm with `geokit logs`.
+
+## Tests
+
+`pytest tests` runs against a local test site and saved answers, so it needs no network and no keys.

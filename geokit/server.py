@@ -1,0 +1,740 @@
+"""Local web API and dashboard for geokit.
+
+    geokit serve --data-dir ./geokit-data --port 8000
+
+Runs jobs in background threads, saves each result as JSON in data-dir/runs,
+keeps prompt/brand configs in data-dir/configs, and serves the built dashboard
+(geokit/web) at /. Binds to 127.0.0.1 by default: it is a local tool with no login.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import threading
+import traceback
+import uuid
+from pathlib import Path
+
+import yaml
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import insights
+from .report import kind as detect_kind
+
+WEB_DIR = Path(__file__).parent / "web"
+URL_KINDS = ["checklist", "audit", "ai_access", "entity", "content", "cwv", "render"]
+CONFIG_KINDS = ["visibility", "accuracy"]
+FILE_KINDS = ["gsc", "referrals", "redirects", "logs"]       # CSV pasted or uploaded in the dashboard
+RUN_KINDS = ["pr_targets", "compare"]                # built from saved visibility runs
+KINDS = URL_KINDS + CONFIG_KINDS + FILE_KINDS + RUN_KINDS
+SAFE_NAME = re.compile(r"^[\w.-]+$")
+
+
+class JobRequest(BaseModel):
+    kind: str
+    url: str | None = None
+    config: str | None = None          # config file name in data-dir/configs
+    max_pages: int = 100
+    query: str | None = None
+    fanout: bool = False
+    engines: list[str] | None = None
+    runs: int | None = None
+    judge: bool = False
+    brand: str | None = None
+    csv_text: str | None = None        # gsc, referrals, redirects
+    brand_terms: list[str] | None = None
+    run_ids: list[str] | None = None   # pr_targets (any number), compare (baseline, test)
+    fetch: bool = False
+    brief: bool = False
+    label: str | None = None
+    with_cwv: bool = False
+    with_render: bool = False
+
+
+class ConfigBody(BaseModel):
+    text: str
+
+
+class IssueState(BaseModel):
+    id: str
+    status: str | None = None
+    owner: str | None = None
+
+
+class ExperimentBody(BaseModel):
+    name: str
+    hypothesis: str | None = None
+    issue_id: str | None = None
+    urls: list[str] | None = None
+    metric: str = "Brand mention rate"
+    baseline_run: str | None = None
+    test_run: str | None = None
+    status: str | None = None
+
+
+class ScheduleBody(BaseModel):
+    job: JobRequest
+    every_days: int = 7
+
+
+class BrandingBody(BaseModel):
+    client: str | None = None
+    agency: str | None = None
+    logo: str | None = None     # data: URI
+    color: str | None = None    # #rrggbb, used for the report's header rule only
+
+
+class NoteBody(BaseModel):
+    date: str
+    label: str
+
+
+class PromptEdit(BaseModel):
+    add: list[dict] | None = None      # [{"text": ..., "tags": [...]}]
+    remove: list[str] | None = None    # prompt texts
+
+
+def with_country(tags: str | None, country: str | None, persona: str | None = None) -> list[str] | None:
+    """Countries and personas travel to the insights filters as "country:XX" and "persona:name" tags."""
+    t = [x.strip() for x in (tags or "").split(",") if x.strip()]
+    t += [f"country:{c.strip()}" for c in (country or "").split(",") if c.strip()]
+    t += [f"persona:{c.strip()}" for c in (persona or "").split(",") if c.strip()]
+    return t or None
+
+
+def headline(d: dict, k: str) -> dict:
+    """A short label and number for lists and overview tiles."""
+    s = d.get("summary", {})
+    if k == "audit":
+        return {"target": d.get("start_url"), "metric": "Health", "value": s.get("health_score"), "unit": "/100"}
+    if k == "ai_access":
+        return {"target": d.get("url"), "metric": "AI access", "value": d.get("score"), "unit": "/100"}
+    if k == "entity":
+        return {"target": d.get("url"), "metric": "Fixes", "value": len(d.get("recommendations", [])), "unit": ""}
+    if k == "content":
+        return {"target": d.get("url"), "metric": "Structure", "value": d.get("structure_score"), "unit": "/100"}
+    if k == "visibility":
+        brand = next((e for e in s.get("by_engine", {}).get("all", {}).get("entities", []) if e["is_brand"]), {})
+        return {"target": d.get("brand"), "metric": "Mentioned",
+                "value": round(100 * brand.get("mention_rate", 0)), "unit": "%"}
+    if k == "accuracy":
+        return {"target": d.get("brand"), "metric": "Accurate",
+                "value": round(100 * s.get("accuracy_rate", 0)), "unit": "%"}
+    if k == "checklist":
+        return {"target": d.get("url"), "metric": "GEO checklist", "value": s.get("score"), "unit": "/100"}
+    if k == "gsc":
+        return {"target": "Search Console", "metric": "Prompts found", "value": len(d.get("suggested_prompts", [])), "unit": ""}
+    if k == "pr_targets":
+        return {"target": d.get("brand"), "metric": "PR targets", "value": len(d.get("targets", [])), "unit": ""}
+    if k == "compare":
+        return {"target": d.get("label"), "metric": d.get("verdict"), "value": None, "unit": ""}
+    if k == "referrals":
+        return {"target": "GA4", "metric": "AI share", "value": round(100 * d.get("ai_share", 0), 1), "unit": "%"}
+    if k == "cwv":
+        return {"target": (d.get("pages") or [{}])[0].get("url"), "metric": "Pass CWV",
+                "value": d.get("passing_field_cwv"), "unit": f"/{len(d.get('pages', []))}"}
+    if k == "render":
+        return {"target": d.get("url"), "metric": d.get("verdict"), "value": None, "unit": ""}
+    if k == "redirects":
+        return {"target": "redirect map", "metric": "Passing", "value": d.get("passed"), "unit": f"/{d.get('checked')}"}
+    if k == "logs":
+        return {"target": "server logs", "metric": "AI bot hits", "value": d.get("ai_bot_hits"), "unit": ""}
+    return {"target": None, "metric": None, "value": None, "unit": ""}
+
+
+def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = True) -> FastAPI:
+    data = Path(data_dir).resolve()
+    runs_dir, cfg_dir = data / "runs", data / "configs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    example = Path(__file__).parent.parent / "examples" / "agency-config.yaml"
+    if not any(cfg_dir.iterdir()) and example.exists():
+        (cfg_dir / "example.yaml").write_text(example.read_text())
+
+    jobs: dict[str, dict] = {}
+    lock = threading.Lock()
+    app = FastAPI(title="geokit", version="0.3.0")
+    app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+                       allow_methods=["*"], allow_headers=["*"])
+
+    def cfg_path(name: str) -> Path:
+        if not name or not SAFE_NAME.match(name) or not name.endswith((".yaml", ".yml")):
+            raise HTTPException(400, "Config names must be simple file names ending in .yaml")
+        return cfg_dir / name
+
+    def run_path(run_id: str) -> Path:
+        if not SAFE_NAME.match(run_id):
+            raise HTTPException(400, "Bad run id")
+        return runs_dir / f"{run_id}.json"
+
+    def save_run(kind: str, result: dict) -> str:
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        run_id = f"{stamp}-{kind}-{uuid.uuid4().hex[:6]}"
+        result = {**result, "_meta": {"id": run_id, "kind": kind, "created": dt.datetime.now().isoformat(timespec="seconds")}}
+        run_path(run_id).write_text(json.dumps(result, default=str))
+        return run_id
+
+    def execute(job_id: str, req: JobRequest):
+        def log(*parts):
+            with lock:
+                jobs[job_id]["log"].append(" | ".join(str(p) for p in parts if p is not None))
+                jobs[job_id]["log"] = jobs[job_id]["log"][-200:]
+        try:
+            if req.kind == "audit":
+                from . import audit
+                res = audit.run(req.url, max_pages=req.max_pages, progress=lambda n, u, s: log(n, s, u))
+            elif req.kind == "ai_access":
+                from . import ai_access
+                res = ai_access.run(req.url)
+            elif req.kind == "entity":
+                from . import entity
+                res = entity.run(req.url, req.brand)
+            elif req.kind == "content":
+                from . import content
+                res = content.run(req.url, req.query, req.fanout)
+            elif req.kind == "checklist":
+                from . import checklist
+                res = checklist.run(req.url, req.brand, req.query, req.max_pages, req.with_cwv, req.with_render,
+                                    progress=lambda step: log("running", step))
+            elif req.kind == "cwv":
+                from . import cwv
+                res = cwv.run([req.url])
+            elif req.kind == "render":
+                from . import render
+                res = render.run(req.url)
+            elif req.kind in FILE_KINDS:
+                up = data / "uploads"
+                up.mkdir(exist_ok=True)
+                f = up / f"{job_id}-{req.kind}.csv"
+                f.write_text(req.csv_text or "")
+                if req.kind == "gsc":
+                    from . import gsc
+                    res = gsc.run(str(f), req.brand_terms)
+                elif req.kind == "referrals":
+                    from . import referrals
+                    res = referrals.run(str(f))
+                elif req.kind == "logs":
+                    from . import logs as logmod
+                    res = logmod.run([str(f)], verify_ips=req.fetch)
+                else:
+                    from . import redirects
+                    res = redirects.run(str(f))
+            elif req.kind == "pr_targets":
+                from . import pr_targets
+                res = pr_targets.run([str(run_path(i)) for i in req.run_ids], req.fetch, req.brief)
+            elif req.kind == "compare":
+                from . import compare
+                res = compare.run(str(run_path(req.run_ids[0])), str(run_path(req.run_ids[1])), req.label)
+            elif req.kind in ("visibility", "accuracy"):
+                from . import visibility
+                cfg = visibility.load_config(str(cfg_path(req.config or "")))
+                if req.kind == "visibility":
+                    res = visibility.run(cfg, req.engines, req.runs, req.judge,
+                                         progress=lambda e, p, err: log(e, p[:70], err))
+                    visibility.save(res, str(data / "history"))
+                else:
+                    from . import accuracy
+                    res = accuracy.run(cfg, req.engines, progress=lambda e, q, err: log(e, q[:70], err))
+            else:
+                raise ValueError(f"Unknown job kind {req.kind}")
+            run_id = save_run(req.kind, res)
+            with lock:
+                jobs[job_id].update(status="done", run_id=run_id, finished=dt.datetime.now().isoformat(timespec="seconds"))
+        except Exception as e:  # noqa: BLE001
+            with lock:
+                jobs[job_id].update(status="failed", error=f"{type(e).__name__}: {e}",
+                                    trace=traceback.format_exc()[-2000:])
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "data_dir": str(data)}
+
+    @app.get("/api/runs")
+    def list_runs(kind: str | None = None, limit: int = 200):
+        out = []
+        for p in sorted(runs_dir.glob("*.json"), reverse=True):
+            try:
+                d = json.loads(p.read_text())
+            except json.JSONDecodeError:
+                continue
+            meta = d.get("_meta") or {"id": p.stem, "kind": detect_kind(d), "created": None}
+            if kind and meta["kind"] != kind:
+                continue
+            out.append({**meta, **headline(d, meta["kind"])})
+            if len(out) >= limit:
+                break
+        return out
+
+    @app.get("/api/runs/{run_id}")
+    def get_run(run_id: str):
+        p = run_path(run_id)
+        if not p.exists():
+            raise HTTPException(404, "Run not found")
+        return json.loads(p.read_text())
+
+    @app.delete("/api/runs/{run_id}")
+    def delete_run(run_id: str):
+        p = run_path(run_id)
+        if p.exists():
+            p.unlink()
+        return {"deleted": run_id}
+
+    @app.post("/api/import")
+    def import_run(body: dict):
+        """Import a JSON file made with the geokit CLI."""
+        k = detect_kind(body)
+        if k == "unknown":
+            raise HTTPException(400, "That file isn't a geokit result")
+        return {"id": save_run(k, body)}
+
+    @app.post("/api/jobs")
+    def start_job(req: JobRequest):
+        return launch(req)
+
+    def launch(req: JobRequest) -> dict:
+        if req.kind not in KINDS:
+            raise HTTPException(400, f"kind must be one of {KINDS}")
+        if req.kind in CONFIG_KINDS:
+            if not cfg_path(req.config or "").exists():
+                raise HTTPException(400, "Pick a config")
+        elif req.kind in FILE_KINDS:
+            if not (req.csv_text or "").strip():
+                raise HTTPException(400, "Add a CSV file")
+            if len(req.csv_text) > 50_000_000:
+                raise HTTPException(400, "That file is too big (50 MB max)")
+        elif req.kind in RUN_KINDS:
+            ids = req.run_ids or []
+            if not ids or (req.kind == "compare" and len(ids) != 2):
+                raise HTTPException(400, "Pick visibility results" if req.kind == "pr_targets" else "Pick a baseline and a test run")
+            for i in ids:
+                if not run_path(i).exists():
+                    raise HTTPException(400, f"Run not found: {i}")
+        elif not (req.url or "").startswith(("http://", "https://")):
+            raise HTTPException(400, "Enter a full URL starting with https://")
+        job_id = uuid.uuid4().hex[:10]
+        with lock:
+            jobs[job_id] = {"id": job_id, "kind": req.kind, "target": req.url or req.config or req.label or (", ".join(req.run_ids or []) or req.kind), "status": "running",
+                            "started": dt.datetime.now().isoformat(timespec="seconds"), "log": []}
+        threading.Thread(target=execute, args=(job_id, req), daemon=True).start()
+        return jobs[job_id]
+
+    @app.get("/api/jobs")
+    def list_jobs():
+        with lock:
+            return sorted(({k: v for k, v in j.items() if k != "trace"} for j in jobs.values()),
+                          key=lambda j: j["started"], reverse=True)
+
+    @app.get("/api/jobs/{job_id}")
+    def get_job(job_id: str):
+        with lock:
+            if job_id not in jobs:
+                raise HTTPException(404, "Job not found")
+            return jobs[job_id]
+
+    @app.get("/api/configs")
+    def list_configs():
+        out = []
+        for p in sorted(cfg_dir.glob("*.y*ml")):
+            try:
+                cfg = yaml.safe_load(p.read_text()) or {}
+                out.append({"name": p.name, "brand": (cfg.get("brand") or {}).get("name"),
+                            "prompts": len(cfg.get("prompts") or []),
+                            "competitors": len(cfg.get("competitors") or []),
+                            "engines": list((cfg.get("engines") or {"claude": {}}).keys())})
+            except yaml.YAMLError:
+                out.append({"name": p.name, "error": "Invalid YAML"})
+        return out
+
+    @app.get("/api/configs/{name}")
+    def get_config(name: str):
+        p = cfg_path(name)
+        if not p.exists():
+            raise HTTPException(404, "Config not found")
+        return {"name": name, "text": p.read_text()}
+
+    @app.put("/api/configs/{name}")
+    def put_config(name: str, body: ConfigBody):
+        try:
+            cfg = yaml.safe_load(body.text) or {}
+        except yaml.YAMLError as e:
+            raise HTTPException(400, f"Invalid YAML: {e}") from e
+        if not isinstance(cfg, dict) or "brand" not in cfg or "prompts" not in cfg:
+            raise HTTPException(400, "A config needs at least 'brand' and 'prompts'")
+        cfg_path(name).write_text(body.text)
+        return {"saved": name}
+
+    # ---------- dashboard read APIs ----------
+    runs = insights.Runs(runs_dir)
+    state_file, exp_file, sched_file = data / "issue_state.json", data / "experiments.json", data / "schedules.json"
+    note_file = data / "annotations.json"
+    brand_file = data / "branding.json"
+
+    @app.get("/api/branding")
+    def get_branding():
+        return jload(brand_file, {})
+
+    @app.put("/api/branding")
+    def put_branding(body: BrandingBody):
+        if body.logo and (not body.logo.startswith("data:image/") or len(body.logo) > 700_000):
+            raise HTTPException(400, "Logo must be an image under 500 KB")
+        if body.color and not re.fullmatch(r"#[0-9a-fA-F]{6}", body.color):
+            raise HTTPException(400, "Colour must look like #1a2b3c")
+        b = {k: v for k, v in body.model_dump().items() if v}
+        with lock:
+            jsave(brand_file, b)
+        return b
+
+    def jload(p: Path, default):
+        try:
+            return json.loads(p.read_text()) if p.exists() else default
+        except json.JSONDecodeError:
+            return default
+
+    def jsave(p: Path, obj):
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(obj, indent=2, default=str))
+        tmp.replace(p)
+
+    def csv_list(v: str | None):
+        return [x for x in (v or "").split(",") if x] or None
+
+    @app.get("/api/status")
+    def status():
+        metas = runs.metas()
+        with lock:
+            running = sum(1 for j in jobs.values() if j["status"] == "running")
+        scheds = jload(sched_file, [])
+        nxt = min((x["next_run"] for x in scheds if x.get("active", True)), default=None)
+        iss = insights.scan_issues(runs)
+        open_issues = [i for i in iss["issues"] if i["change"] != "fixed"]
+        by_kind = {}
+        for m in metas:
+            by_kind[m["kind"]] = by_kind.get(m["kind"], 0) + 1
+        return {"last_scan": metas[0]["created"] if metas else None, "next_scan": nxt, "running": running,
+                "runs_by_kind": by_kind, "open_issues": len(open_issues),
+                "critical": sum(1 for i in open_issues if i["priority"] == "critical"),
+                "experiments": len(jload(exp_file, []))}
+
+    @app.get("/api/overview")
+    def overview(engines: str | None = None, tags: str | None = None, period: str | None = None,
+                 country: str | None = None, compare: str = "scan", persona: str | None = None):
+        return insights.overview(runs, csv_list(engines), with_country(tags, country, persona), period, compare,
+                                 jload(note_file, []))
+
+    @app.get("/api/annotations")
+    def list_notes():
+        return jload(note_file, [])
+
+    @app.post("/api/annotations")
+    def add_note(body: NoteBody):
+        try:
+            dt.date.fromisoformat(body.date[:10])
+        except ValueError as e:
+            raise HTTPException(400, "date must be YYYY-MM-DD") from e
+        with lock:
+            notes = jload(note_file, [])
+            n = {"id": uuid.uuid4().hex[:8], "date": body.date[:10], "label": body.label.strip()[:60]}
+            notes.append(n)
+            jsave(note_file, notes)
+        return n
+
+    @app.delete("/api/annotations/{nid}")
+    def delete_note(nid: str):
+        with lock:
+            jsave(note_file, [x for x in jload(note_file, []) if x["id"] != nid])
+        return {"deleted": nid}
+
+    @app.get("/api/issues")
+    def list_issues(run: str | None = None, compare: str | None = None):
+        if run:
+            run_path(run)
+        if compare:
+            run_path(compare)
+        res = insights.scan_issues(runs, run, compare)
+        st = jload(state_file, {})
+        for i in res["issues"]:
+            i["status"] = st.get(i["id"], {}).get("status", "fixed" if i["change"] == "fixed" else "open")
+            i["owner"] = st.get(i["id"], {}).get("owner")
+        return res
+
+
+    @app.put("/api/issue-state")
+    def set_issue_state(body: IssueState):
+        if body.status and body.status not in ("open", "in progress", "fixed", "ignored"):
+            raise HTTPException(400, "status must be open, in progress, fixed or ignored")
+        with lock:
+            st = jload(state_file, {})
+            cur = st.get(body.id, {})
+            if body.status:
+                cur["status"] = body.status
+            if body.owner is not None:
+                cur["owner"] = body.owner[:60]
+            st[body.id] = cur
+            jsave(state_file, st)
+        return cur
+
+    @app.get("/api/answers")
+    def answers(engines: str | None = None, tags: str | None = None, period: str | None = None,
+                country: str | None = None, persona: str | None = None):
+        return insights.answers_grid(runs, csv_list(engines), with_country(tags, country, persona), period)
+
+    @app.get("/api/answers/{run_id}/{index}")
+    def answer(run_id: str, index: int):
+        run_path(run_id)
+        try:
+            return insights.answer_detail(runs, run_id, index)
+        except (IndexError, FileNotFoundError, KeyError):
+            raise HTTPException(404, "Answer not found") from None
+
+    @app.get("/api/evidence")
+    def evidence(run: str, engine: str | None = None, entity: str | None = None, tag: str | None = None,
+                 mentioned: str | None = None):
+        if not run_path(run).exists():
+            raise HTTPException(404, "Run not found")
+        return insights.evidence_for(runs, run, engine, entity, tag, mentioned)
+
+    @app.get("/api/configs/{name}/parsed")
+    def parsed_config(name: str):
+        p = cfg_path(name)
+        if not p.exists():
+            raise HTTPException(404, "Config not found")
+        try:
+            cfg = yaml.safe_load(p.read_text()) or {}
+        except yaml.YAMLError as e:
+            raise HTTPException(400, f"Invalid YAML: {e}") from e
+        prompts = [x if isinstance(x, dict) else {"text": x} for x in cfg.get("prompts") or []]
+        stats = insights.prompt_stats(runs, [x["text"] for x in prompts])
+        acc = runs.metas("accuracy")
+        fact_hits = {}
+        if acc:
+            for r in runs.load(acc[0]["id"]).get("records", []):
+                for c in r.get("claims", []):
+                    f = c.get("fact") or ""
+                    if f:
+                        h = fact_hits.setdefault(f, [0, 0])
+                        h[0] += 1
+                        h[1] += 1 if c["verdict"] == "correct" else 0
+        facts = []
+        for f in cfg.get("facts") or []:
+            text = f if isinstance(f, str) else f.get("text") or f.get("fact") or json.dumps(f)
+            src = None if isinstance(f, str) else f.get("source")
+            h = fact_hits.get(text)
+            facts.append({"text": text, "source": src, "checked": h[0] if h else 0,
+                          "right_rate": round(h[1] / h[0], 3) if h and h[0] else None})
+        engines_cfg = list((cfg.get("engines") or {"claude": {}}).keys())
+        from . import visibility as vismod
+        plist = vismod.persona_list(cfg)
+        pstats = insights.persona_stats(runs, [x["name"] for x in plist])
+        personas = [{**x, "prompts": sum(1 for q in prompts if x["name"] in vismod.prompt_personas(q, {y["name"]: y for y in plist})),
+                     **pstats.get(x["name"], {})} for x in plist]
+        return {"name": name, "personas": personas, "brand": cfg.get("brand") or {}, "competitors": cfg.get("competitors") or [],
+                "engines": engines_cfg, "runs": cfg.get("runs_per_prompt", cfg.get("runs", 1)), "facts": facts,
+                "prompts": [{**x, **stats.get(x["text"], {})} for x in prompts]}
+
+
+    @app.post("/api/configs/{name}/prompts")
+    def edit_prompts(name: str, body: PromptEdit):
+        """Bulk add or remove prompts. Rewrites the YAML (comments are not kept)."""
+        p = cfg_path(name)
+        if not p.exists():
+            raise HTTPException(404, "Config not found")
+        cfg = yaml.safe_load(p.read_text()) or {}
+        prompts = [x if isinstance(x, dict) else {"text": x} for x in cfg.get("prompts") or []]
+        drop = set(body.remove or [])
+        prompts = [x for x in prompts if x.get("text") not in drop]
+        have = {x.get("text") for x in prompts}
+        added = 0
+        for x in body.add or []:
+            t = str(x.get("text") or "").strip()[:500]
+            if t and t not in have:
+                prompts.append({"text": t, **({"tags": [str(g)[:40] for g in x.get("tags") or []][:10]} if x.get("tags") else {})})
+                have.add(t)
+                added += 1
+        cfg["prompts"] = prompts
+        p.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
+        return {"prompts": len(prompts), "added": added, "removed": len(drop)}
+
+    # ---------- experiments ----------
+
+    @app.get("/api/experiments")
+    def list_experiments():
+        exps = jload(exp_file, [])
+        vis = runs.metas("visibility")
+        for e in exps:
+            e["later_runs"] = [{"id": m["id"], "created": m.get("created")} for m in vis
+                               if not e.get("baseline_run") or (m.get("created") or "") > (e.get("started") or "")][:10]
+            if e.get("result_run") and run_path(e["result_run"]).exists():
+                r = runs.load(e["result_run"])
+                e["verdict"] = r.get("verdict")
+                brand = next((x for x in r.get("rows", []) if x["is_brand"] and x["engine"] == "all"), None)
+                e["result"] = brand
+        return exps
+
+    @app.post("/api/experiments")
+    def create_experiment(body: ExperimentBody):
+        with lock:
+            exps = jload(exp_file, [])
+            vis = runs.metas("visibility")
+            e = {"id": uuid.uuid4().hex[:8], "name": body.name[:120], "hypothesis": body.hypothesis,
+                 "issue_id": body.issue_id, "urls": (body.urls or [])[:200], "metric": body.metric,
+                 "baseline_run": body.baseline_run or (vis[0]["id"] if vis else None),
+                 "started": dt.datetime.now().isoformat(timespec="seconds"), "status": "running"}
+            exps.insert(0, e)
+            jsave(exp_file, exps)
+        return e
+
+    @app.post("/api/experiments/{exp_id}/measure")
+    def measure_experiment(exp_id: str, body: ExperimentBody):
+        exps = jload(exp_file, [])
+        e = next((x for x in exps if x["id"] == exp_id), None)
+        if not e:
+            raise HTTPException(404, "Experiment not found")
+        if not e.get("baseline_run") or not body.test_run:
+            raise HTTPException(400, "Needs a baseline and a test visibility run")
+        from . import compare as cmp
+        res = cmp.run(str(run_path(e["baseline_run"])), str(run_path(body.test_run)), e["name"])
+        rid = save_run("compare", res)
+        with lock:
+            exps = jload(exp_file, [])
+            for x in exps:
+                if x["id"] == exp_id:
+                    x.update(result_run=rid, test_run=body.test_run, status="measured", verdict=res["verdict"])
+            jsave(exp_file, exps)
+        return {"run_id": rid, "verdict": res["verdict"]}
+
+    # ---------- schedules ----------
+
+    @app.get("/api/schedules")
+    def list_schedules():
+        return jload(sched_file, [])
+
+    @app.post("/api/schedules")
+    def add_schedule(body: ScheduleBody):
+        if body.job.kind not in KINDS or not 1 <= body.every_days <= 90:
+            raise HTTPException(400, "Bad schedule")
+        with lock:
+            sc = jload(sched_file, [])
+            item = {"id": uuid.uuid4().hex[:8], "job": body.job.model_dump(), "every_days": body.every_days,
+                    "next_run": (dt.datetime.now() + dt.timedelta(days=body.every_days)).isoformat(timespec="minutes"),
+                    "active": True}
+            sc.append(item)
+            jsave(sched_file, sc)
+        return item
+
+    @app.delete("/api/schedules/{sid}")
+    def delete_schedule(sid: str):
+        with lock:
+            jsave(sched_file, [x for x in jload(sched_file, []) if x["id"] != sid])
+        return {"deleted": sid}
+
+    def scheduler():
+        import time
+        while True:
+            time.sleep(60)
+            now = dt.datetime.now().isoformat(timespec="minutes")
+            with lock:
+                sc = jload(sched_file, [])
+            due = [x for x in sc if x.get("active", True) and x["next_run"] <= now]
+            for x in due:
+                try:
+                    launch(JobRequest(**x["job"]))
+                except HTTPException:
+                    pass
+                x["next_run"] = (dt.datetime.now() + dt.timedelta(days=x["every_days"])).isoformat(timespec="minutes")
+            if due:
+                with lock:
+                    jsave(sched_file, sc)
+
+    if scheduler_thread:
+        threading.Thread(target=scheduler, daemon=True).start()
+
+    # ---------- export: the report is a saved view ----------
+    @app.get("/api/export")
+    def export(what: str, ids: str | None = None, engines: str | None = None, tags: str | None = None,
+               period: str | None = None, title: str | None = None, country: str | None = None,
+               persona: str | None = None):
+        id_list = csv_list(ids) or []
+        for i in id_list:
+            if not run_path(i).exists():
+                raise HTTPException(404, f"Run not found: {i}")
+        eng, tg = csv_list(engines), with_country(tags, country, persona)
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
+        filt = (f"filters: engines={engines or 'all'} tags={tags or 'all'} period={period or 'all'}"
+                + (f" country={country}" if country else "") + (f" persona={persona}" if persona else ""))
+        if what == "issues":
+            iss = [i for i in insights.scan_issues(runs)["issues"] if i["change"] != "fixed"]
+            body = f"# geokit issues export {stamp}\n" + insights.export_issues_csv(iss)
+            return Response(body, media_type="text/csv",
+                            headers={"Content-Disposition": f'attachment; filename="geokit-issues-{stamp}.csv"'})
+        if what in ("answers", "visibility"):
+            if not id_list:
+                id_list = [m["id"] for m in runs.metas("visibility")[:1]]
+            if what == "answers":
+                body = insights.export_answers_jsonl(runs, id_list, eng, tg)
+                return Response(body, media_type="application/x-ndjson",
+                                headers={"Content-Disposition": f'attachment; filename="geokit-answers-{stamp}.jsonl"'})
+            body = f"# {filt}\n" + insights.export_visibility_csv(runs, id_list, eng, tg)
+            return Response(body, media_type="text/csv",
+                            headers={"Content-Disposition": f'attachment; filename="geokit-visibility-{stamp}.csv"'})
+        if what in ("report", "pdf"):
+            from . import report
+            import tempfile
+            if not id_list:  # latest of each kind
+                seen, id_list = set(), []
+                for m in runs.metas():
+                    if m["kind"] not in seen:
+                        seen.add(m["kind"])
+                        id_list.append(m["id"])
+            brand = jload(brand_file, {})
+            with tempfile.TemporaryDirectory() as tmp:
+                out = report.build([str(run_path(i)) for i in id_list], f"{tmp}/r.html", title,
+                                   branding=brand, filters=filt[9:] if (engines or tags or period or country or persona) else None)
+                if what == "pdf":
+                    try:
+                        pdf = report.to_pdf(str(out), f"{tmp}/r.pdf").read_bytes()
+                    except Exception as e:  # noqa: BLE001 - Playwright missing or browser failed
+                        raise HTTPException(501, f"PDF needs Playwright and Chromium ({type(e).__name__}). "
+                                                 "Download the HTML report and print it to PDF instead.") from e
+                    return Response(pdf, media_type="application/pdf",
+                                    headers={"Content-Disposition": f'attachment; filename="geokit-report-{stamp}.pdf"'})
+                html = Path(out).read_text()
+            return Response(html, media_type="text/html",
+                            headers={"Content-Disposition": f'attachment; filename="geokit-report-{stamp}.html"'})
+        raise HTTPException(400, "what must be report, pdf, issues, answers or visibility")
+
+    @app.get("/api/history")
+    def history(brand: str | None = None):
+        p = data / "history" / "visibility-history.jsonl"
+        rows = []
+        if p.exists():
+            for line in p.read_text().splitlines():
+                try:
+                    r = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not brand or r.get("brand") == brand:
+                    rows.append(r)
+        return rows
+
+    if WEB_DIR.exists():
+        app.mount("/_next", StaticFiles(directory=WEB_DIR / "_next"), name="next")
+
+        @app.api_route("/{path:path}", methods=["GET", "HEAD"])
+        def spa(path: str):
+            # Static export: /results -> results.html, / -> index.html
+            for cand in (WEB_DIR / path, WEB_DIR / f"{path}.html", WEB_DIR / path / "index.html"):
+                if path and cand.is_file() and WEB_DIR in cand.resolve().parents:
+                    return FileResponse(cand)
+            return FileResponse(WEB_DIR / "index.html")
+
+    return app
+
+
+def serve(data_dir: str, host: str = "127.0.0.1", port: int = 8000):
+    import uvicorn
+    uvicorn.run(create_app(data_dir), host=host, port=port)

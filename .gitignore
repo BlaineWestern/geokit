@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+node_modules/
+dashboard/.next/
+dashboard/out/
+.pytest_cache/
+geokit-data/
+runs/
+history/
+*.tar.gz
+.env

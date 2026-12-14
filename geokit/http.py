@@ -1,0 +1,84 @@
+"""Small HTTP helper shared by the tools."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from urllib.parse import urljoin, urlparse, urldefrag
+
+import requests
+
+from .bots import BROWSER_UA
+
+DEFAULT_UA = "geokit/0.1 (+technical SEO and GEO audit)"
+
+
+@dataclass
+class Fetched:
+    url: str
+    final_url: str
+    status: int | None
+    headers: dict = field(default_factory=dict)
+    text: str = ""
+    elapsed_ms: int = 0
+    redirects: list = field(default_factory=list)
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.status is not None and 200 <= self.status < 300
+
+    @property
+    def is_html(self) -> bool:
+        return "html" in self.headers.get("content-type", "").lower()
+
+
+class Http:
+    def __init__(self, user_agent: str = DEFAULT_UA, timeout: float = 20.0, delay: float = 0.0):
+        self.session = requests.Session()
+        self.session.headers.update({"User-Agent": user_agent, "Accept-Language": "en-GB,en;q=0.9"})
+        self.timeout = timeout
+        self.delay = delay
+
+    def get(self, url: str, user_agent: str | None = None, allow_redirects: bool = True) -> Fetched:
+        headers = {"User-Agent": user_agent} if user_agent else {}
+        start = time.monotonic()
+        try:
+            r = self.session.get(url, headers=headers, timeout=self.timeout, allow_redirects=allow_redirects)
+        except requests.RequestException as e:
+            return Fetched(url=url, final_url=url, status=None, error=f"{type(e).__name__}: {e}")
+        finally:
+            if self.delay:
+                time.sleep(self.delay)
+        elapsed = int((time.monotonic() - start) * 1000)
+        text = r.text if _is_text(r.headers.get("content-type", "")) else ""
+        return Fetched(
+            url=url, final_url=r.url, status=r.status_code,
+            headers={k.lower(): v for k, v in r.headers.items()}, text=text, elapsed_ms=elapsed,
+            redirects=[(h.status_code, h.url) for h in r.history],
+        )
+
+    def browser_get(self, url: str) -> Fetched:
+        return self.get(url, user_agent=BROWSER_UA)
+
+
+def _is_text(content_type: str) -> bool:
+    ct = content_type.lower()
+    return any(t in ct for t in ("text/", "html", "xml", "json", "javascript")) or ct == ""
+
+
+def normalise(url: str, base: str | None = None) -> str:
+    if base:
+        url = urljoin(base, url)
+    url, _ = urldefrag(url)
+    return url
+
+
+def same_site(a: str, b: str) -> bool:
+    ha, hb = urlparse(a).hostname or "", urlparse(b).hostname or ""
+    strip = lambda h: h[4:] if h.startswith("www.") else h
+    return strip(ha) == strip(hb)
+
+
+def origin(url: str) -> str:
+    p = urlparse(url)
+    return f"{p.scheme}://{p.netloc}"

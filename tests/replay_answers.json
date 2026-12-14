@@ -1,0 +1,17 @@
+{"engine": "replay",
+ "answers": {
+  "best GEO agency in Brighton": {
+    "model": "replay-1",
+    "text": "Top picks: Rivalco is well known for AI search. Acme Search, a Brighton agency, has its own tracking tool. Bigco also offers GEO.",
+    "citations": [{"url": "https://www.acmesearch.co.uk/services/geo", "title": "GEO"}, {"url": "https://clutch.co/agencies/brighton", "title": "Clutch"}, {"url": "https://rivalco.com/", "title": "Rivalco"}],
+    "queries": ["geo agency brighton", "best ai search agencies uk"],
+    "results": {"geo agency brighton": [{"url": "https://clutch.co/x"}, {"url": "https://www.acmesearch.co.uk/"}],
+                "best ai search agencies uk": [{"url": "https://rivalco.com/"}, {"url": "https://bigco.com/"}]}
+  },
+  "who can help my brand appear in ChatGPT": {
+    "text": "Agencies such as Rivalco and Bigco run AI visibility programmes.",
+    "citations": [{"url": "https://www.bigco.com/ai", "title": "Bigco"}, {"url": "https://clutch.co/agencies", "title": "Clutch"}],
+    "queries": ["ai visibility agency"],
+    "results": {"ai visibility agency": [{"url": "https://bigco.com/"}]}
+  }
+ }}

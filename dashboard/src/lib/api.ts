@@ -1,0 +1,139 @@
+// Talks to the geokit API. In production the dashboard is served by `geokit serve`
+// on the same origin; in `npm run dev` set NEXT_PUBLIC_API_URL=http://127.0.0.1:8000.
+export const API = process.env.NEXT_PUBLIC_API_URL ?? "";
+
+export type Kind = "audit" | "ai_access" | "entity" | "content" | "visibility" | "accuracy" | "logs"
+  | "checklist" | "gsc" | "pr_targets" | "compare" | "referrals" | "cwv" | "render" | "redirects";
+
+export const KIND_LABEL: Record<string, string> = {
+  checklist: "GEO checklist",
+  audit: "Technical audit",
+  ai_access: "AI crawler access",
+  entity: "Entity",
+  content: "On-page GEO",
+  visibility: "AI visibility",
+  accuracy: "AI accuracy",
+  logs: "AI bot logs",
+  gsc: "Search Console prompts",
+  pr_targets: "AiPR targets",
+  compare: "GEO experiment",
+  referrals: "AI referral traffic",
+  cwv: "Core Web Vitals",
+  render: "JavaScript render",
+  redirects: "Migration redirects",
+};
+
+export type RunSummary = {
+  id: string; kind: Kind; created: string | null;
+  target: string | null; metric: string | null; value: number | null; unit: string;
+};
+
+export type Job = {
+  id: string; kind: Kind; target: string; status: "running" | "done" | "failed";
+  started: string; finished?: string; run_id?: string; error?: string; log: string[];
+};
+
+export type ConfigSummary = {
+  name: string; brand?: string; prompts?: number; competitors?: number; engines?: string[]; error?: string;
+};
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(`${API}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    cache: "no-store",
+  });
+  if (!r.ok) {
+    let msg = `${r.status} ${r.statusText}`;
+    try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch {}
+    throw new Error(msg);
+  }
+  return r.json() as Promise<T>;
+}
+
+export const api = {
+  runs: (kind?: string) => req<RunSummary[]>(`/api/runs${kind ? `?kind=${kind}` : ""}`),
+  run: <T = any>(id: string) => req<T>(`/api/runs/${encodeURIComponent(id)}`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  deleteRun: (id: string) => req(`/api/runs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  importRun: (body: unknown) => req<{ id: string }>(`/api/import`, { method: "POST", body: JSON.stringify(body) }),
+  jobs: () => req<Job[]>(`/api/jobs`),
+  startJob: (body: Record<string, unknown>) => req<Job>(`/api/jobs`, { method: "POST", body: JSON.stringify(body) }),
+  configs: () => req<ConfigSummary[]>(`/api/configs`),
+  config: (name: string) => req<{ name: string; text: string }>(`/api/configs/${encodeURIComponent(name)}`),
+  saveConfig: (name: string, text: string) =>
+    req(`/api/configs/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify({ text }) }),
+  history: () => req<any[]>(`/api/history`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  status: () => req<Status>(`/api/status`),
+  overview: (q: string) => req<any>(`/api/overview${q ? `?${q}` : ""}`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  issues: (run?: string | null, compare?: string | null) => {
+    const q = new URLSearchParams();
+    if (run) q.set("run", run);
+    if (compare) q.set("compare", compare);
+    return req<IssuesResponse>(`/api/issues${q.toString() ? `?${q}` : ""}`);
+  },
+  setIssueState: (id: string, patch: { status?: string; owner?: string }) =>
+    req(`/api/issue-state`, { method: "PUT", body: JSON.stringify({ id, ...patch }) }),
+  answers: (q: string) => req<any>(`/api/answers${q ? `?${q}` : ""}`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  answer: (run: string, i: number) => req<any>(`/api/answers/${encodeURIComponent(run)}/${i}`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  evidence: (p: Record<string, string | undefined | null>) => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(p)) if (v) q.set(k, v);
+    return req<any>(`/api/evidence?${q}`); // eslint-disable-line @typescript-eslint/no-explicit-any
+  },
+  parsedConfig: (name: string) => req<any>(`/api/configs/${encodeURIComponent(name)}/parsed`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  editPrompts: (name: string, body: { add?: { text: string; tags?: string[] }[]; remove?: string[] }) =>
+    req<{ prompts: number; added: number; removed: number }>(`/api/configs/${encodeURIComponent(name)}/prompts`, { method: "POST", body: JSON.stringify(body) }),
+  branding: () => req<{ client?: string; agency?: string; logo?: string; color?: string }>(`/api/branding`),
+  saveBranding: (b: { client?: string; agency?: string; logo?: string; color?: string }) =>
+    req(`/api/branding`, { method: "PUT", body: JSON.stringify(b) }),
+  notes: () => req<{ id: string; date: string; label: string }[]>(`/api/annotations`),
+  addNote: (date: string, label: string) => req(`/api/annotations`, { method: "POST", body: JSON.stringify({ date, label }) }),
+  deleteNote: (id: string) => req(`/api/annotations/${id}`, { method: "DELETE" }),
+  experiments: () => req<any[]>(`/api/experiments`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  createExperiment: (body: Record<string, unknown>) => req<any>(`/api/experiments`, { method: "POST", body: JSON.stringify(body) }), // eslint-disable-line @typescript-eslint/no-explicit-any
+  measureExperiment: (id: string, test_run: string) =>
+    req<{ run_id: string; verdict: string }>(`/api/experiments/${id}/measure`, { method: "POST", body: JSON.stringify({ name: "x", test_run }) }),
+  schedules: () => req<any[]>(`/api/schedules`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  addSchedule: (job: Record<string, unknown>, every_days: number) =>
+    req(`/api/schedules`, { method: "POST", body: JSON.stringify({ job, every_days }) }),
+  deleteSchedule: (id: string) => req(`/api/schedules/${id}`, { method: "DELETE" }),
+};
+
+export function exportUrl(what: string, extra: Record<string, string | undefined | null> = {}) {
+  const q = new URLSearchParams({ what });
+  for (const [k, v] of Object.entries(extra)) if (v) q.set(k, v);
+  return `${API}/api/export?${q}`;
+}
+
+export type Status = {
+  last_scan: string | null; next_scan: string | null; running: number; runs_by_kind: Record<string, number>;
+  open_issues: number; critical: number; experiments: number;
+};
+
+export type Priority = "critical" | "serious" | "warning" | "notice";
+export type Issue = {
+  id: string; module: string; code: string; title: string; priority: Priority; urls: string[]; count: number;
+  detail: string; why: string; fix: string; evidence: Record<string, unknown>; change: string; delta: number | null;
+  fixed_urls?: string[]; run_id: string; compared_with: string | null; target: string | null; scanned: string | null;
+  status: string; owner: string | null;
+};
+export type IssuesResponse = {
+  issues: Issue[]; counts: { priority: Record<string, number>; module: Record<string, number>; change: Record<string, number> };
+  scans: { id: string; kind: string; target: string | null; created: string | null; compared_with: string | null }[];
+};
+
+export const pct = (x?: number | null) => (x === null || x === undefined ? "–" : `${Math.round(x * 100)}%`);
+
+/** Signed change in percentage points, e.g. "+4 pts". */
+export const pts = (x?: number | null) => (x === null || x === undefined ? null : `${x > 0 ? "+" : x < 0 ? "−" : "±"}${Math.abs(Math.round(x * 100))} pts`);
+
+export const MODULE_LABEL: Record<string, string> = {
+  audit: "Technical", ai_access: "AI access", entity: "Entity", content: "On-page", accuracy: "Accuracy",
+  render: "JS render", cwv: "Web Vitals", redirects: "Redirects", checklist: "GEO checklist",
+};
+
+export function when(iso?: string | null) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return d.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}

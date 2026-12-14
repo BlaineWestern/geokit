@@ -1,0 +1,63 @@
+# Example: track how UK search agencies show up in AI answers.
+# Swap the brand for your own and keep the rivals you care about.
+brand:
+  name: Propellernet
+  domains: [propellernet.co.uk]
+competitors:
+  - name: Impression
+    aliases: [Impression Digital]
+    domains: [impressiondigital.com]
+  - name: Rise at Seven
+    domains: [riseatseven.com]
+  - name: Reboot Online
+    aliases: [Reboot]
+    domains: [rebootonline.com]
+  - name: Hallam
+    domains: [hallam.agency, hallaminternet.com]
+  - name: Builtvisible
+    domains: [builtvisible.com]
+  - name: Brainlabs
+    domains: [brainlabsdigital.com]
+  - name: Croud
+    domains: [croud.com]
+
+engines:
+  claude:
+    # model: claude-opus-5-5     # default
+    effort: low
+    max_searches: 5
+    location: {country: GB, city: London}
+  # openai:
+  #   model: <a current OpenAI model with web search>
+  #   location: {country: GB}
+  # gemini:
+  #   model: <a current Gemini model>
+  # perplexity:
+  #   model: sonar
+
+runs_per_prompt: 1   # raise to 3+ for stable numbers; answers vary run to run
+
+prompts:
+  - text: What are the best SEO agencies in the UK?
+    tags: [category]
+  - text: Which UK agencies are best at generative engine optimisation (GEO)?
+    tags: [geo]
+  - text: I need an agency to get my brand recommended by ChatGPT. Who should I talk to?
+    tags: [geo, intent]
+  - text: Best digital PR agency in Brighton
+    tags: [local, pr]
+  - text: Which SEO agency should a UK retailer use for a site migration?
+    tags: [technical]
+  - text: Compare Propellernet and Impression for SEO
+    tags: [brand]
+
+# Ground truth for `geokit accuracy`. Short, checkable statements.
+facts:
+  - Propellernet is a search, content and digital PR agency based in Brighton, UK (Castle Square House, 9 Castle Square).
+  - It was founded in 2003.
+  - It has about 50 to 55 staff.
+  - Revenue passed £5 million for the first time in 2025.
+  - It is a certified B Corporation (since 2021).
+  - Sam Zindel is CEO and James Sandford is COO.
+  - Services include SEO and AI search, technical SEO, digital PR, content, paid media, analytics, ATL media and AI training.
+  - Propellernet Labs built Ebb, a tool that tracks brand visibility in ChatGPT, Claude and Gemini.
