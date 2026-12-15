@@ -8,6 +8,7 @@ broken internal links and sitemap coverage.
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter, defaultdict, deque
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
@@ -67,8 +68,12 @@ def load_sitemap_urls(http: Http, start: str, robots_text: str, limit: int = 500
 
 
 def crawl(start_url: str, max_pages: int = 200, http: Http | None = None, respect_robots: bool = True,
-          progress=None):
+          progress=None, workers: int = 4):
+    """Breadth-first crawl. Each wave of queued URLs is fetched by `workers` threads, then the
+    results are processed in queue order, so the crawl (and its click depths) are the same
+    whatever the number of workers. Politeness comes from Http's shared `delay`."""
     http = http or Http()
+    workers = max(1, int(workers or 1))
     start_url = normalise(start_url)
     robots_url = origin(start_url) + "/robots.txt"
     rf = http.get(robots_url)
@@ -84,33 +89,48 @@ def crawl(start_url: str, max_pages: int = 200, http: Http | None = None, respec
     # remaining budget, which is how orphan pages get found.
     sitemap_queue = deque(u for u in sitemap_urls if same_site(u, start_url) and u != start_url)
 
-    while (queue or sitemap_queue) and len(pages) < max_pages:
-        if queue:
-            url = queue.popleft()
-        else:
-            url = sitemap_queue.popleft()
-            if url in pages:
-                continue
-            queued.add(url)
-        if respect_robots and robots_text and not rp.can_fetch("*", url):
-            pages[url] = {"url": url, "status": None, "blocked_by_robots": True}
-            continue
+    def fetch(url):
         f = http.get(url)
-        rec = {"url": url, "final_url": f.final_url, "status": f.status, "error": f.error,
-               "elapsed_ms": f.elapsed_ms, "redirects": f.redirects,
-               "x_robots_tag": f.headers.get("x-robots-tag"), "content_type": f.headers.get("content-type")}
-        if f.ok and f.is_html and f.text:
-            sig = parse(f.final_url, f.text)
-            rec["signals"] = sig.to_dict()
-            rec["_jsonld"] = sig.jsonld
-            for link in sig.internal_links:
-                inlinks[link].add(url)
-                if link not in queued and not SKIP_EXT.search(link) and len(queued) < max_pages * 5:
-                    queued.add(link)
-                    queue.append(link)
-        pages[url] = rec
-        if progress:
-            progress(len(pages), url, f.status)
+        sig = parse(f.final_url, f.text) if (f.ok and f.is_html and f.text) else None
+        return f, sig
+
+    pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
+    try:
+        while (queue or sitemap_queue) and len(pages) < max_pages:
+            batch = []
+            room = max_pages - len(pages)
+            while (queue or sitemap_queue) and len(batch) < min(room, workers * 4):
+                if queue:
+                    url = queue.popleft()
+                else:
+                    url = sitemap_queue.popleft()
+                    if url in pages or url in batch:
+                        continue
+                    queued.add(url)
+                if respect_robots and robots_text and not rp.can_fetch("*", url):
+                    pages[url] = {"url": url, "status": None, "blocked_by_robots": True}
+                    room -= 1
+                    continue
+                batch.append(url)
+            results = list(pool.map(fetch, batch)) if pool else [fetch(u) for u in batch]
+            for url, (f, sig) in zip(batch, results):
+                rec = {"url": url, "final_url": f.final_url, "status": f.status, "error": f.error,
+                       "elapsed_ms": f.elapsed_ms, "redirects": f.redirects,
+                       "x_robots_tag": f.headers.get("x-robots-tag"), "content_type": f.headers.get("content-type")}
+                if sig is not None:
+                    rec["signals"] = sig.to_dict()
+                    rec["_jsonld"] = sig.jsonld
+                    for link in sig.internal_links:
+                        inlinks[link].add(url)
+                        if link not in queued and not SKIP_EXT.search(link) and len(queued) < max_pages * 5:
+                            queued.add(link)
+                            queue.append(link)
+                pages[url] = rec
+                if progress:
+                    progress(len(pages), url, f.status)
+    finally:
+        if pool:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     return {
         "start_url": start_url,
@@ -301,9 +321,9 @@ def analyse(crawl_result: dict) -> dict:
     }
 
 
-def run(url: str, max_pages: int = 200, delay: float = 0.0, progress=None) -> dict:
+def run(url: str, max_pages: int = 200, delay: float = 0.0, progress=None, workers: int = 4) -> dict:
     http = Http(delay=delay)
-    cr = crawl(url, max_pages=max_pages, http=http, progress=progress)
+    cr = crawl(url, max_pages=max_pages, http=http, progress=progress, workers=workers)
     result = analyse(cr)
     result["start_url"] = cr["start_url"]
     return result

@@ -1,6 +1,7 @@
 """Small HTTP helper shared by the tools."""
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlparse, urldefrag
@@ -33,22 +34,44 @@ class Fetched:
 
 
 class Http:
+    """Thread-safe fetcher. `delay` is the minimum gap in seconds between the starts of any two
+    requests, shared across threads, so a concurrent crawl stays as polite as a serial one."""
+
     def __init__(self, user_agent: str = DEFAULT_UA, timeout: float = 20.0, delay: float = 0.0):
-        self.session = requests.Session()
-        self.session.headers.update({"User-Agent": user_agent, "Accept-Language": "en-GB,en;q=0.9"})
+        self.user_agent = user_agent
         self.timeout = timeout
         self.delay = delay
+        self._local = threading.local()
+        self._lock = threading.Lock()
+        self._next_at = 0.0
+
+    @property
+    def session(self) -> requests.Session:
+        s = getattr(self._local, "session", None)
+        if s is None:  # requests.Session is not guaranteed thread-safe: one per thread
+            s = requests.Session()
+            s.headers.update({"User-Agent": self.user_agent, "Accept-Language": "en-GB,en;q=0.9"})
+            self._local.session = s
+        return s
+
+    def _wait_turn(self):
+        if not self.delay:
+            return
+        with self._lock:
+            now = time.monotonic()
+            at = max(now, self._next_at)
+            self._next_at = at + self.delay
+        if at > now:
+            time.sleep(at - now)
 
     def get(self, url: str, user_agent: str | None = None, allow_redirects: bool = True) -> Fetched:
         headers = {"User-Agent": user_agent} if user_agent else {}
+        self._wait_turn()
         start = time.monotonic()
         try:
             r = self.session.get(url, headers=headers, timeout=self.timeout, allow_redirects=allow_redirects)
         except requests.RequestException as e:
             return Fetched(url=url, final_url=url, status=None, error=f"{type(e).__name__}: {e}")
-        finally:
-            if self.delay:
-                time.sleep(self.delay)
         elapsed = int((time.monotonic() - start) * 1000)
         text = r.text if _is_text(r.headers.get("content-type", "")) else ""
         return Fetched(

@@ -8,12 +8,13 @@ DEFAULT_MODEL = os.environ.get("GEOKIT_CLAUDE_MODEL", "claude-opus-5-5")
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
-def client():
+def client(retries: int = 4):
     try:
         import anthropic
     except ImportError as e:  # pragma: no cover
         raise RuntimeError("Install the Claude extra: pip install 'geokit[claude]'") from e
-    return anthropic.Anthropic()  # ANTHROPIC_API_KEY or an `ant auth login` profile
+    # The SDK retries 429, 5xx and connection errors with backoff and honours Retry-After.
+    return anthropic.Anthropic(max_retries=retries)  # ANTHROPIC_API_KEY or an `ant auth login` profile
 
 
 def _create(c, **kw):
@@ -23,14 +24,26 @@ def _create(c, **kw):
 
 
 def ask_with_search(prompt: str, model: str = DEFAULT_MODEL, effort: str = "low", max_uses: int = 5,
-                    location: dict | None = None, system: str | None = None):
+                    location: dict | None = None, system: str | None = None, retries: int = 4):
     """Ask Claude a question with web search on, the way a consumer would.
 
-    Returns (text, citations, queries, results_by_query, model_used).
+    Returns (text, citations, queries, results_by_query, model_used, usage).
     """
     import anthropic
 
-    c = client()
+    c = client(retries)
+    usage = {"input_tokens": 0, "output_tokens": 0, "searches": 0}
+
+    def add_usage(resp):
+        u = getattr(resp, "usage", None)
+        if not u:
+            return
+        usage["input_tokens"] += (getattr(u, "input_tokens", 0) or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0) \
+            + (getattr(u, "cache_creation_input_tokens", 0) or 0)
+        usage["output_tokens"] += getattr(u, "output_tokens", 0) or 0
+        stu = getattr(u, "server_tool_use", None)
+        usage["searches"] += (getattr(stu, "web_search_requests", 0) or 0) if stu else 0
+
     tool = {"type": "web_search_20260318", "name": "web_search", "max_uses": max_uses}
     if location:
         tool["user_location"] = {"type": "approximate", **location}
@@ -42,6 +55,7 @@ def ask_with_search(prompt: str, model: str = DEFAULT_MODEL, effort: str = "low"
     blocks, container = [], None
     try:
         resp = _create(c, **kw)
+        add_usage(resp)
         for _ in range(5):
             blocks.extend(resp.content)
             if getattr(resp, "container", None):
@@ -52,6 +66,7 @@ def ask_with_search(prompt: str, model: str = DEFAULT_MODEL, effort: str = "low"
             if container:
                 kw["container"] = container
             resp = _create(c, **kw)
+            add_usage(resp)
     except anthropic.RateLimitError as e:
         raise RuntimeError(f"Claude rate limited: {e}") from e
     except anthropic.APIStatusError as e:
@@ -60,7 +75,7 @@ def ask_with_search(prompt: str, model: str = DEFAULT_MODEL, effort: str = "low"
         raise RuntimeError(f"Could not reach the Claude API: {e}") from e
 
     if resp.stop_reason == "refusal":
-        return "", [], [], {}, resp.model
+        return "", [], [], {}, resp.model, usage
 
     text_parts, citations, queries, by_id, results = [], [], [], {}, {}
     for b in blocks:
@@ -82,7 +97,7 @@ def ask_with_search(prompt: str, model: str = DEFAULT_MODEL, effort: str = "low"
                 url = getattr(cit, "url", None)
                 if url:
                     citations.append({"url": url, "title": getattr(cit, "title", "") or ""})
-    return "".join(text_parts), citations, queries, results, resp.model
+    return "".join(text_parts), citations, queries, results, resp.model, usage
 
 
 def judge_json(prompt: str, schema: dict, model: str = DEFAULT_MODEL, effort: str = "low") -> dict:

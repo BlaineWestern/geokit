@@ -26,7 +26,8 @@ def main(argv=None):
     a = sub.add_parser("audit", help="Crawl a site and report technical SEO issues")
     a.add_argument("url")
     a.add_argument("--max-pages", type=int, default=200)
-    a.add_argument("--delay", type=float, default=0.0, help="Seconds between requests")
+    a.add_argument("--delay", type=float, default=0.0, help="Minimum seconds between requests (shared by all workers)")
+    a.add_argument("--workers", type=int, default=4, help="Parallel fetches (default 4)")
     a.add_argument("-o", "--out")
 
     b = sub.add_parser("ai-access", help="Can AI crawlers reach and read the site?")
@@ -131,7 +132,7 @@ def main(argv=None):
 
     if args.cmd == "audit":
         from . import audit
-        res = audit.run(args.url, max_pages=args.max_pages, delay=args.delay,
+        res = audit.run(args.url, max_pages=args.max_pages, delay=args.delay, workers=args.workers,
                         progress=lambda n, u, s: _prog(n, s, u))
         s = res["summary"]
         print(f"Health {s['health_score']}/100 · {s['html_pages']} pages · issues {s['issues']}")
@@ -167,6 +168,11 @@ def main(argv=None):
             flag = "*" if row["is_brand"] else " "
             print(f"{flag} {row['name']:<28} mentioned {row['mention_rate']:.0%}  cited {row['citation_rate']:.0%}  "
                   f"SoV {row['share_of_voice']:.0%}")
+        c = (res.get("cost") or {}).get("all")
+        if c:
+            extra = f", {c['unpriced']} unpriced (add prices under pricing:)" if c["unpriced"] else ""
+            print(f"Cost ${c['cost_usd']:.3f} · {c['answers']} answers · {c['input_tokens'] + c['output_tokens']:,} tokens"
+                  f" · {c['searches']} searches · {c['retries']} retries{extra}", file=sys.stderr)
         print(f"Saved {path}", file=sys.stderr)
     elif args.cmd == "accuracy":
         from . import accuracy, visibility

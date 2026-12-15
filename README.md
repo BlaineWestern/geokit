@@ -83,6 +83,23 @@ The pages are:
 
 The audit, ai-access, entity, logs and report commands need no keys.
 
+### Reliability and cost
+
+- **Retries:** every model call retries rate limits (429), overload and server errors, and dropped connections, with backoff that honours `Retry-After`. Set `retries:` per engine (default 4).
+- **Rate limits:** set `rpm:` per engine to cap requests a minute, for example `engines: {openai: {model: ..., rpm: 30}}`.
+- **Cost:** each visibility run records tokens, searches and retries per answer, and totals them per engine under `cost` (shown in the CLI and on Results › Visibility). Claude prices are built in. Add other vendors' current list prices under `pricing:` (see `geokit/costs.py`); answers without a price are counted as unpriced instead of guessed. Perplexity's own reported charge is used as is. Claude judge calls (`--judge`, accuracy) are not yet counted.
+
+### Crawling large sites
+
+`geokit audit --workers 8 --delay 0.2 --max-pages 20000` fetches 8 pages at a time while keeping at least 0.2 s between any two requests. Results are identical whatever the worker count.
+
+### Docker
+
+```bash
+docker build -t geokit .
+docker run -p 127.0.0.1:8000:8000 -v "$PWD/geokit-data:/data" -e ANTHROPIC_API_KEY geokit
+```
+
 ## Quick start
 
 ```bash
@@ -100,8 +117,9 @@ Run `visibility` on a schedule (cron or a CI job, weekly) to build trend history
 
 - **Fan-out queries:** these are the searches an engine runs to build its answer. Claude and ChatGPT return them through the API, along with the ranked results for each. geokit scores where your domain sits with Reciprocal Rank Fusion (k=60), the same idea Propellernet's Ebb uses. Gemini returns the queries but not the ranked results. Perplexity returns neither.
 - **API answers versus app answers:** API answers with web search are close to what people see in the consumer apps, but not the same. Run each prompt several times (`runs_per_prompt`) and track trends rather than single answers.
+- **Experiments:** `geokit compare` pairs each prompt with itself across the two scans, then runs a sign-flip permutation test on the mean change in brand mention rate, with a bootstrap 95% interval and the smallest change the prompt set could detect. Per-row z-tests are kept for detail, with Benjamini-Hochberg q-values. With fewer than 5 shared prompts it falls back to a two-proportion z-test.
 - **Crawler probes:** these send each bot's user agent from your IP, not the vendor's. A CDN that checks IP ranges may treat the real bot differently. Confirm with `geokit logs`.
 
 ## Tests
 
-`pytest tests` runs against a local test site and saved answers, so it needs no network and no keys.
+`pytest tests` runs against a local test site and saved answers, so it needs no network and no keys. GitHub Actions runs the tests on Python 3.10 and 3.12, and type-checks, lints and builds the dashboard, on every push.
