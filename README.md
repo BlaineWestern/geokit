@@ -15,10 +15,18 @@ Peec AI, Scrunch and Semrush's AI toolkit charge for monthly.
 | `geokit accuracy config.yaml` | Asks engines about the brand, then has Claude check each claim against your fact sheet. Lists wrong or outdated claims with the sources the engine cited. | Claude plus the engines |
 | `geokit logs access.log[.gz] ...` | Counts AI bot hits in server logs by bot, purpose and day, with top paths and errors. | nothing |
 | `geokit checklist URL [--cwv] [--render]` | Full GEO audit in one go, laid out like an agency LLM audit: technical, on-site, off-site authority and tracking. Each item is pass, warn, fail or manual, with the fix. | nothing (`--render` needs Playwright) |
-| `geokit gsc queries.csv --brand-terms a,b` | Search Console prompt mining. Groups queries into question, how-to, what-is, comparison and long-tail, says what to do for each, suggests prompts to track, and lists high-impression queries nobody clicks. | a GSC export |
+| `geokit google login` | One-time Google sign-in (OAuth, read-only) so Search Console and GA4 data are pulled live. Also `google sites`, `google use --site --property`, `google status`. See [docs/google-setup.md](docs/google-setup.md). | a Google Cloud OAuth client |
+| `geokit gsc-pull [SITE]` | Live Search Console: totals, daily, pages, queries, page+query, previous period, branded vs non-branded, AI Overviews / AI Mode performance (`scope=generativeAi`), sitemaps, and with `--inspect N` index status of the top pages. | Google sign-in |
+| `geokit ga4-pull [PROPERTY]` | Live GA4: AI assistant sessions, key events and revenue, by assistant, by landing page and by day, against the previous period. | Google sign-in |
+| `geokit opportunities [SITE or snapshot]` | Which pages to rewrite first: striking-distance pages (positions 5-20) with the extra clicks each would get at position 3 on a CTR curve calibrated to the site, top-5 rankings with low CTR (snippet fixes), decaying pages with the likely cause, queries split across pages, and pages in AI Overviews. With GA4, extra clicks become expected key events. | Google sign-in or a gsc-pull JSON |
+| `geokit brief URL` | Rewrite brief: primary and secondary queries, topic gap against competing pages (`--competitor`, pages AI engines cited in `--visibility` runs, or Google's top 10 with `SERPAPI_KEY` / `BRAVE_SEARCH_API_KEY`), sections and questions to add, phrases, length, internal links, a page score with every lost point tied to a fix, and how to measure it. `--llm` adds Claude drafts of titles, description, opening and outline. Writes JSON and Markdown. | nothing (Claude for `--llm`) |
+| `geokit page-score URL` | Just the page score out of 100 (query fit, topic coverage, answer structure, snippet, trust, technical), each deduction with its fix. Parts that can't be measured are shown, not scored as zero. | nothing |
+| `geokit impact URL --changed DATE` | Before/after for a rewrite: clicks, impressions, CTR and position for the same number of days either side, lift against the rest of the site's trend, a permutation test, query-by-query movement, GA4 landing-page sessions and AI Overview clicks. | Google sign-in |
+| `geokit plan` | The loop in one command: pull Search Console and GA4, rank the pages, write a brief for the top N. | Google sign-in |
+| `geokit gsc queries.csv --brand-terms a,b` | Search Console prompt mining (leave the CSV out to pull live). Groups queries into question, how-to, what-is, comparison and long-tail, says what to do for each, suggests prompts to track, and lists high-impression queries nobody clicks. | a GSC export |
 | `geokit pr-targets visibility-*.json [--fetch] [--brief]` | AiPR list: the sites AI engines cite for your prompts, minus you and competitors, typed (listicle, review, forum, publication...). `--fetch` checks which pages name competitors but not you; `--brief` has Claude draft a pitch angle per site. | Claude for `--brief` |
 | `geokit compare before.json after.json` | Before/after GEO experiment. Compares mention and citation rates per engine with a two-proportion test and says improved, got worse or no clear change. | two visibility runs |
-| `geokit referrals ga4.csv` | AI assistant referral sessions, conversions and revenue from a GA4 export, plus the regex for an "AI assistants" channel group. | a GA4 export |
+| `geokit referrals ga4.csv` | AI assistant referral sessions, conversions and revenue from a GA4 export, plus the regex for an "AI assistants" channel group. Leave the CSV out to pull live with `--property`. | a GA4 export or Google sign-in |
 | `geokit logs ... --audit audit.json` | Adds an SEO log join: per bot, which indexable pages were never fetched and which fetched URLs aren't in the crawl. Logs also break hits down by folder. | an audit JSON |
 | `geokit render URL` | Raw HTML vs the JavaScript-rendered page: words, links, headings, title, canonical, robots and schema. | Playwright |
 | `geokit cwv URL ...` | Core Web Vitals (field LCP, INP, CLS at p75) and the lab score from PageSpeed Insights. | `PSI_API_KEY` for regular use |
@@ -73,6 +81,21 @@ The pages are:
 - **Run a scan:** start any scan and watch its progress.
 - **Results:** filter by type, import JSON files from the command line, and delete results. Each type has its own view, with charts and tables.
 - **Brands and prompts:** create and edit configs.
+
+## Google Search Console and GA4
+
+Sign in once and the copy tools work from live data:
+
+```bash
+geokit google login --client-secret client_secret.json   # see docs/google-setup.md
+geokit google use --site sc-domain:example.com --property 123456789
+geokit plan --top 5                     # pull, rank pages, brief the top 5
+geokit impact https://www.example.com/page --changed 2026-12-01   # 2-4 weeks after publishing
+```
+
+In the dashboard, **Search & rewrites** has the connect button, the ranked list with a
+Brief button per page, briefs, before/after checks and AI traffic by landing page.
+Experiments can be measured in Search Console as well as in AI answers.
 
 ## Keys
 

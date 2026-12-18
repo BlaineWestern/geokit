@@ -58,6 +58,8 @@ def target_of(d: dict, kind: str) -> str | None:
         return d.get("start_url")
     if kind in ("visibility", "accuracy", "pr_targets"):
         return d.get("brand")
+    if kind in ("search_console", "opportunities", "rewrite_plan"):
+        return d.get("site")
     return d.get("url") or d.get("label") or d.get("source")
 
 
@@ -158,7 +160,8 @@ def brand_row(stats: dict) -> dict:
 # ---------- issues ----------
 
 def scan_issues(runs: Runs, run_id: str | None = None, compare_id: str | None = None,
-                kinds=("audit", "ai_access", "entity", "content", "accuracy", "render", "cwv", "redirects")) -> dict:
+                kinds=("audit", "ai_access", "entity", "content", "accuracy", "render", "cwv", "redirects",
+                       "opportunities", "search_console", "brief")) -> dict:
     """Issues from one scan (compared with another), or from the latest scan of each module
     (each compared with the previous scan of the same module and target)."""
     metas = runs.metas()
@@ -172,7 +175,7 @@ def scan_issues(runs: Runs, run_id: str | None = None, compare_id: str | None = 
     else:
         seen = set()
         for m in metas:
-            key = (m["kind"], host(m["target"]))
+            key = (m["kind"], m["target"] if m["kind"] == "brief" else host(m["target"]))
             if m["kind"] in kinds and key not in seen:
                 seen.add(key)
                 picked.append((m, _previous(metas, m)))
