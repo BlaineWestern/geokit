@@ -3,7 +3,8 @@
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 export type Kind = "audit" | "ai_access" | "entity" | "content" | "visibility" | "accuracy" | "logs"
-  | "checklist" | "gsc" | "pr_targets" | "compare" | "referrals" | "cwv" | "render" | "redirects";
+  | "checklist" | "gsc" | "pr_targets" | "compare" | "referrals" | "cwv" | "render" | "redirects"
+  | "search_console" | "opportunities" | "brief" | "impact" | "rewrite_plan";
 
 export const KIND_LABEL: Record<string, string> = {
   checklist: "GEO checklist",
@@ -21,6 +22,11 @@ export const KIND_LABEL: Record<string, string> = {
   cwv: "Core Web Vitals",
   render: "JavaScript render",
   redirects: "Migration redirects",
+  search_console: "Search Console data",
+  opportunities: "Pages to rewrite",
+  brief: "Rewrite brief",
+  impact: "Before/after check",
+  rewrite_plan: "Rewrite plan",
 };
 
 export type RunSummary = {
@@ -97,6 +103,20 @@ export const api = {
   addSchedule: (job: Record<string, unknown>, every_days: number) =>
     req(`/api/schedules`, { method: "POST", body: JSON.stringify({ job, every_days }) }),
   deleteSchedule: (id: string) => req(`/api/schedules/${id}`, { method: "DELETE" }),
+  googleStatus: () => req<GoogleStatus>(`/api/google/status`),
+  googleClient: (text: string) => req<{ saved: boolean }>(`/api/google/client`, { method: "POST", body: JSON.stringify({ text }) }),
+  googleSites: () => req<{ sites: { site: string; permission: string }[]; properties: { property: string; name: string; account: string }[] }>(`/api/google/sites`),
+  googleSettings: (b: { site?: string; property?: string; auto_refresh?: boolean }) =>
+    req(`/api/google/settings`, { method: "PUT", body: JSON.stringify(b) }),
+  googleLogout: () => req(`/api/google/logout`, { method: "POST" }),
+  search: () => req<any>(`/api/search`), // eslint-disable-line @typescript-eslint/no-explicit-any
+};
+
+export const googleLoginUrl = () => `${API}/api/google/login`;
+
+export type GoogleStatus = {
+  connected: boolean; method: string | null; email: string | null; site: string | null; property: string | null;
+  client_saved: boolean; error?: string; auto_refresh: boolean;
 };
 
 export function exportUrl(what: string, extra: Record<string, string | undefined | null> = {}) {
@@ -130,6 +150,7 @@ export const pts = (x?: number | null) => (x === null || x === undefined ? null 
 export const MODULE_LABEL: Record<string, string> = {
   audit: "Technical", ai_access: "AI access", entity: "Entity", content: "On-page", accuracy: "Accuracy",
   render: "JS render", cwv: "Web Vitals", redirects: "Redirects", checklist: "GEO checklist",
+  search: "Google Search", page: "Page score",
 };
 
 export function when(iso?: string | null) {

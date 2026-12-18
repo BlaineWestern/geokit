@@ -207,7 +207,83 @@ def from_run(d: dict, kind: str) -> list[dict]:
         return from_accuracy(d)
     if kind == "redirects":
         return from_redirects(d)
+    if kind == "opportunities":
+        return from_opportunities(d)
+    if kind == "search_console":
+        return from_search_console(d)
+    if kind == "brief":
+        return from_brief(d)
     return []
+
+
+def from_opportunities(d: dict) -> list[dict]:
+    out = []
+    st = d.get("striking") or []
+    if st:
+        top = st[:20]
+        gain = sum(p["potential_clicks"] for p in st)
+        out.append(_mk("search", "striking", "Pages close to the top of Google (positions 5-20)", "serious",
+                       [p["page"] for p in top], f"{len(st)} pages, about {gain} more clicks a period if their queries reach position 3. "
+                       "Biggest: " + "; ".join(f"{p['path']} for \"{p['primary_query']}\"" for p in top[:3]),
+                       "These pages already rank, so improving the copy moves them faster than new pages would.",
+                       "Run `geokit brief <url>` for each page and work through its fixes, biggest first.",
+                       {"pages": [{k: p.get(k) for k in ("page", "primary_query", "potential_clicks", "avg_position_in_band")} for p in top]},
+                       count=len(st)))
+    if d.get("snippet"):
+        sn = d["snippet"]
+        out.append(_mk("search", "snippet", "Top-5 rankings with a low click-through rate", "warning", [x["page"] for x in sn],
+                       f"About {sum(x['lost_clicks'] for x in sn)} clicks a period lost on {len(sn)} pages.",
+                       "Searchers see the page but pick another result, or the answer on the results page.",
+                       sn[0]["fix"], {"queries": [q["query"] for x in sn[:5] for q in x["queries"][:2]]}, count=len(sn)))
+    if d.get("cannibalisation"):
+        cn = d["cannibalisation"]
+        out.append(_mk("search", "cannibal", "Queries split across several of your pages", "warning",
+                       [p["page"] for c in cn[:20] for p in c["pages"]], "; ".join(f"\"{c['query']}\"" for c in cn[:5]),
+                       "Two pages competing for one query usually both rank lower than one strong page would.",
+                       "Pick one page per query, merge or re-angle the others, and link them to it.",
+                       {"queries": [c["query"] for c in cn[:20]]}, count=len(cn)))
+    if d.get("decay"):
+        dc = d["decay"]
+        out.append(_mk("search", "decay", "Pages losing Google clicks", "serious" if len(dc) > 3 else "warning",
+                       [x["page"] for x in dc], "; ".join(f"{x['path']} {x['change']:+.0%} ({x['cause']})" for x in dc[:4]),
+                       "Lost clicks compound: a page that slips keeps slipping as fresher pages overtake it.",
+                       "Refresh the copy and dates, check for a newer competing page or an AI Overview, and fix any technical change.",
+                       count=len(dc)))
+    return out
+
+
+def from_search_console(d: dict) -> list[dict]:
+    out = []
+    bad = [x for x in d.get("inspections") or [] if x.get("verdict") and x["verdict"] != "PASS"]
+    if bad:
+        out.append(_mk("search", "not_indexed", "High-traffic pages Google hasn't indexed", "critical", [x["url"] for x in bad],
+                       "; ".join(f"{x['url']}: {x.get('coverage')}" for x in bad[:5]),
+                       "A page that isn't indexed can't rank or be used by AI answers grounded on Google.",
+                       "Open each URL in Search Console's URL Inspection, fix the cause and request indexing."))
+    mm = [x for x in d.get("inspections") or [] if x.get("canonical_mismatch")]
+    if mm:
+        out.append(_mk("search", "canonical_mismatch", "Google chose a different canonical", "serious", [x["url"] for x in mm],
+                       "; ".join(f"{x['url']} -> {x['google_canonical']}" for x in mm[:5]),
+                       "Google is ranking another URL in place of the one you declared.",
+                       "Consolidate duplicates, point internal links and the canonical at one URL."))
+    sm = [x for x in d.get("sitemaps") or [] if x.get("errors")]
+    if sm:
+        out.append(_mk("search", "sitemap_errors", "Sitemap errors in Search Console", "warning", [x["path"] for x in sm],
+                       "; ".join(f"{x['path']}: {x['errors']} errors" for x in sm),
+                       "Sitemap errors slow discovery of new and changed pages.", "Fix the errors listed in Search Console > Sitemaps."))
+    return out
+
+
+def from_brief(d: dict) -> list[dict]:
+    sc = d.get("page_score") or {}
+    if not sc or not sc.get("fixes"):
+        return []
+    top = sc["fixes"][:5]
+    pr = "serious" if sc["score"] < 55 else "warning" if sc["score"] < 75 else "notice"
+    return [_mk("page", f"score:{_slug(d['url'])}", f"Page score {sc['score']}/100 for {d['url']}", pr, [d["url"]],
+                "; ".join(f"-{x['points']} {x['reason']}" for x in top),
+                "Each point lost is tied to a fix; the biggest ones first.", " ".join(x["fix"] for x in top[:3]),
+                {"fixes": sc["fixes"]})]
 
 
 def compare(current: list[dict], previous: list[dict] | None) -> list[dict]:

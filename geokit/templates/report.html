@@ -137,6 +137,32 @@ ul.recs li{margin:4px 0}.brand td{background:#f3f6fd;font-weight:600}code{font-s
 <table><tr><th>Assistant</th><th class="n">Sessions</th><th class="n">Conversions</th><th class="n">Revenue</th></tr>{% for a in r.assistants %}<tr><td>{{ a.assistant }}</td><td class="n">{{ a.sessions }}</td><td class="n">{{ a.conversions }}</td><td class="n">{{ a.revenue }}</td></tr>{% endfor %}</table>
 {% endfor %}
 
+{% for g in s.search_console or [] %}
+<h2>Google Search Console · {{ g.site }}</h2>
+<p class="muted">{{ g.start }} to {{ g.end }}{% if g.previous %}, compared with {{ g.previous.start }} to {{ g.previous.end }}{% endif %}</p>
+<div class="tiles"><div class="tile"><b>{{ g.totals.clicks }}</b>Clicks{% if g.previous %} (was {{ g.previous.totals.clicks }}){% endif %}</div><div class="tile"><b>{{ g.totals.impressions }}</b>Impressions</div><div class="tile"><b>{{ g.totals.position }}</b>Avg position</div>{% if g.generative_ai and g.generative_ai.totals %}<div class="tile"><b>{{ g.generative_ai.totals.impressions }}</b>AI Overviews / AI Mode impressions</div>{% endif %}</div>
+<table><tr><th>Page</th><th class="n">Clicks</th><th class="n">Impressions</th><th class="n">CTR</th><th class="n">Position</th></tr>{% for r in g.pages[:20] %}<tr><td class="url">{{ r.page }}</td><td class="n">{{ r.clicks }}</td><td class="n">{{ r.impressions }}</td><td class="n">{{ r.ctr|pct }}</td><td class="n">{{ r.position }}</td></tr>{% endfor %}</table>
+{% endfor %}
+
+{% for o in s.opportunities or [] %}
+<h2>Pages to rewrite first · {{ o.site }}</h2>
+<div class="tiles"><div class="tile"><b>{{ o.summary.striking_pages }}</b>Striking-distance pages</div><div class="tile"><b>{{ o.summary.potential_clicks }}</b>Potential extra clicks</div><div class="tile"><b>{{ o.summary.snippet_pages }}</b>Snippet fixes</div><div class="tile"><b>{{ o.summary.decaying_pages }}</b>Decaying pages</div></div>
+<table><tr><th>Page</th><th>Do</th><th>Main query</th><th class="n">Potential clicks</th><th>Why</th></tr>{% for x in o.rewrite_first %}<tr><td class="url">{{ x.path }}</td><td>{{ x.kind }}</td><td>{{ x.primary_query or "" }}</td><td class="n">{{ x.potential_clicks or x.score }}</td><td>{{ x.reasons|join("; ") }}</td></tr>{% endfor %}</table>
+{% endfor %}
+
+{% for b in s.brief or [] %}{% if not b.error %}
+<h2>Rewrite brief · <span class="url">{{ b.url }}</span></h2>
+<div class="tiles"><div class="tile"><b>{{ b.page_score.score }}/100</b>Page score</div><div class="tile"><b>{{ b.target.primary_query or "–" }}</b>Primary query</div><div class="tile"><b>{{ b.target.position or "–" }}</b>Position</div><div class="tile"><b>{{ b.target.potential_clicks or "–" }}</b>Potential clicks</div></div>
+<table><tr><th class="n">Points</th><th>Problem</th><th>Fix</th></tr>{% for f in b.page_score.fixes %}<tr><td class="n">−{{ f.points }}</td><td>{{ f.reason }}</td><td>{{ f.fix }}</td></tr>{% endfor %}</table>
+{% if b.recommendations.add_sections %}<h3>Sections to add</h3><ul>{% for a in b.recommendations.add_sections %}<li>{{ a.h2 }} <span class="muted">({{ a.why }})</span></li>{% endfor %}</ul>{% endif %}
+{% endif %}{% endfor %}
+
+{% for i in s.impact or [] %}
+<h2>Before/after · <span class="url">{{ i.url }}</span></h2>
+<p><b>{{ i.verdict }}</b> · {{ i.explain }}</p>
+{% if i.before %}<table><tr><th></th><th class="n">Before</th><th class="n">After</th></tr><tr><td>Clicks</td><td class="n">{{ i.before.clicks }}</td><td class="n">{{ i.after.clicks }}</td></tr><tr><td>Impressions</td><td class="n">{{ i.before.impressions }}</td><td class="n">{{ i.after.impressions }}</td></tr><tr><td>Position</td><td class="n">{{ i.before.position }}</td><td class="n">{{ i.after.position }}</td></tr></table>{% endif %}
+{% endfor %}
+
 {% for w in s.cwv or [] %}
 <h2>Core Web Vitals ({{ w.strategy }})</h2>
 <table><tr><th>Page</th><th>Field</th><th>p75 metrics</th><th class="n">Lab score</th></tr>{% for p in w.pages %}<tr><td class="url">{{ p.url }}</td><td>{{ p.field_overall or "no data" }}</td><td>{% for f in p.field or [] %}{{ f.metric }} {{ f.p75 }}{{ f.unit }} ({{ f.category }}){{ ", " if not loop.last }}{% endfor %}{{ p.error }}</td><td class="n">{{ p.lab.performance_score if p.lab else "–" }}</td></tr>{% endfor %}</table>

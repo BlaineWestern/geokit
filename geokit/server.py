@@ -17,9 +17,12 @@ import uuid
 from pathlib import Path
 
 import yaml
-from fastapi import FastAPI, HTTPException
+import secrets
+import urllib.parse
+
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -31,7 +34,9 @@ URL_KINDS = ["checklist", "audit", "ai_access", "entity", "content", "cwv", "ren
 CONFIG_KINDS = ["visibility", "accuracy"]
 FILE_KINDS = ["gsc", "referrals", "redirects", "logs"]       # CSV pasted or uploaded in the dashboard
 RUN_KINDS = ["pr_targets", "compare"]                # built from saved visibility runs
-KINDS = URL_KINDS + CONFIG_KINDS + FILE_KINDS + RUN_KINDS
+GOOGLE_KINDS = ["search_console", "ga4", "opportunities", "brief", "impact", "plan"]   # live Google data
+KINDS = URL_KINDS + CONFIG_KINDS + FILE_KINDS + RUN_KINDS + GOOGLE_KINDS
+SAVE_AS = {"ga4": "referrals", "plan": "rewrite_plan"}   # job kind -> saved result kind
 SAFE_NAME = re.compile(r"^[\w.-]+$")
 
 
@@ -54,6 +59,24 @@ class JobRequest(BaseModel):
     label: str | None = None
     with_cwv: bool = False
     with_render: bool = False
+    site: str | None = None            # Search Console site (default: saved Google settings)
+    property: str | None = None        # GA4 property ID
+    days: int = 28
+    inspect: int = 0                   # URL Inspection on the top N pages
+    changed: str | None = None         # impact: date the change went live
+    competitors: list[str] | None = None
+    llm: bool = False
+    top: int = 5
+
+
+class GoogleClientBody(BaseModel):
+    text: str
+
+
+class GoogleSettings(BaseModel):
+    site: str | None = None
+    property: str | None = None
+    auto_refresh: bool | None = None
 
 
 class ConfigBody(BaseModel):
@@ -75,6 +98,7 @@ class ExperimentBody(BaseModel):
     baseline_run: str | None = None
     test_run: str | None = None
     status: str | None = None
+    changed: str | None = None    # Google metrics: date the change went live (default: experiment start)
 
 
 class ScheduleBody(BaseModel):
@@ -144,6 +168,16 @@ def headline(d: dict, k: str) -> dict:
         return {"target": "redirect map", "metric": "Passing", "value": d.get("passed"), "unit": f"/{d.get('checked')}"}
     if k == "logs":
         return {"target": "server logs", "metric": "AI bot hits", "value": d.get("ai_bot_hits"), "unit": ""}
+    if k == "search_console":
+        return {"target": d.get("site"), "metric": "Google clicks", "value": (d.get("totals") or {}).get("clicks"), "unit": ""}
+    if k == "opportunities":
+        return {"target": d.get("site"), "metric": "Pages to rewrite", "value": len(d.get("rewrite_first", [])), "unit": ""}
+    if k == "brief":
+        return {"target": d.get("url"), "metric": "Page score", "value": (d.get("page_score") or {}).get("score"), "unit": "/100"}
+    if k == "impact":
+        return {"target": d.get("url"), "metric": d.get("verdict"), "value": None, "unit": ""}
+    if k == "rewrite_plan":
+        return {"target": d.get("site"), "metric": "Briefs", "value": len(d.get("briefs", [])), "unit": ""}
     return {"target": None, "metric": None, "value": None, "unit": ""}
 
 
@@ -230,6 +264,12 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             elif req.kind == "compare":
                 from . import compare
                 res = compare.run(str(run_path(req.run_ids[0])), str(run_path(req.run_ids[1])), req.label)
+            elif req.kind in GOOGLE_KINDS:
+                res = run_google(req, log)
+                if res is None:
+                    with lock:
+                        jobs[job_id].update(status="done", finished=dt.datetime.now().isoformat(timespec="seconds"))
+                    return
             elif req.kind in ("visibility", "accuracy"):
                 from . import visibility
                 cfg = visibility.load_config(str(cfg_path(req.config or "")))
@@ -242,13 +282,126 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                     res = accuracy.run(cfg, req.engines, progress=lambda e, q, err: log(e, q[:70], err))
             else:
                 raise ValueError(f"Unknown job kind {req.kind}")
-            run_id = save_run(req.kind, res)
+            extra = res.pop("_extra_runs", None) if isinstance(res, dict) else None
+            run_id = save_run(SAVE_AS.get(req.kind, req.kind), res)
             with lock:
-                jobs[job_id].update(status="done", run_id=run_id, finished=dt.datetime.now().isoformat(timespec="seconds"))
+                jobs[job_id].update(status="done", run_id=run_id, finished=dt.datetime.now().isoformat(timespec="seconds"),
+                                    **({"extra_runs": extra} if extra else {}))
+            if req.kind in URL_KINDS + CONFIG_KINDS:
+                auto_refresh_google()
         except Exception as e:  # noqa: BLE001
             with lock:
                 jobs[job_id].update(status="failed", error=f"{type(e).__name__}: {e}",
                                     trace=traceback.format_exc()[-2000:])
+
+
+    # ---------- live Google data ----------
+    from . import google as gmod
+    pending_logins: dict[str, dict] = {}
+
+    def gsettings() -> dict:
+        return gmod.load_settings()
+
+    def need_site(req: JobRequest) -> str:
+        site = req.site or gsettings().get("site")
+        if not site:
+            raise HTTPException(400, "Connect Google and pick a Search Console site first (Search > Connect)")
+        if not gmod.credential_source():
+            raise HTTPException(400, "Google isn't connected yet. Use Search > Connect Google.")
+        return site
+
+    def latest(kind: str, max_age_h: float | None = None, where=None) -> dict | None:
+        for m in runs.metas(kind):
+            d = runs.load(m["id"])
+            if where and not where(d):
+                continue
+            if max_age_h is not None:
+                try:
+                    age = (dt.datetime.now() - dt.datetime.fromisoformat(m.get("created") or "")).total_seconds() / 3600
+                except ValueError:
+                    continue
+                if age > max_age_h:
+                    return None
+            return d
+        return None
+
+    def fresh_snapshot(site: str, days: int, log, max_age_h: float = 20) -> dict:
+        snap = latest("search_console", max_age_h, lambda d: d.get("site") == site and d.get("days") == days)
+        if snap:
+            log("using Search Console data pulled", snap.get("pulled"))
+            return snap
+        from . import search_console as sc
+        snap = sc.pull(site, days=days, progress=lambda st: log("search console", st))
+        save_run("search_console", snap)
+        return snap
+
+    def fresh_ga4(prop: str | None, days: int, log) -> dict | None:
+        if not prop:
+            return None
+        d = latest("referrals", 20, lambda d: d.get("live") and d.get("property") == gmod.normalise_property(prop) and d.get("days") == days)
+        if d:
+            return d
+        from . import analytics
+        try:
+            d = analytics.pull(prop, days=days, progress=lambda st: log("GA4", st))
+        except gmod.GoogleError as e:
+            log("GA4 skipped", str(e))
+            return None
+        save_run("referrals", d)
+        return d
+
+    def run_google(req: JobRequest, log) -> dict | None:
+        site = req.site or gsettings().get("site")
+        prop = req.property or gsettings().get("property")
+        if req.kind == "search_console":
+            from . import search_console as sc
+            return sc.pull(site, days=req.days, inspect_top=req.inspect, progress=lambda st: log("search console", st))
+        if req.kind == "ga4":
+            from . import analytics
+            return analytics.pull(prop, days=req.days, progress=lambda st: log("GA4", st))
+        if req.kind == "opportunities":
+            from . import opportunities as opp
+            return opp.analyse(fresh_snapshot(site, req.days, log), fresh_ga4(prop, req.days, log), req.brand_terms)
+        if req.kind == "brief":
+            from . import brief
+            snap = fresh_snapshot(site, req.days, log) if site and gmod.credential_source() else None
+            vis = [runs.load(i) for i in (req.run_ids or [m["id"] for m in runs.metas("visibility")[:3]])]
+            return brief.build(req.url, snap, req.competitors, vis, True, req.query, req.llm, None,
+                               fresh_ga4(prop, req.days, log) if snap else None, progress=lambda st: log(st))
+        if req.kind == "impact":
+            from . import impact
+            return impact.run(site, req.url, req.changed, req.days, prop)
+        if req.kind == "plan":
+            from . import plan
+            vis = [runs.load(m["id"]) for m in runs.metas("visibility")[:3]]
+            res = plan.run(site, prop, req.days, req.top, req.brand_terms, vis, True, req.llm, None, None,
+                           progress=lambda *p: log(*p))
+            ids = [save_run("search_console", res.pop("_snapshot")), save_run("opportunities", res.pop("_opportunities"))]
+            g = res.pop("_ga4")
+            if g:
+                ids.append(save_run("referrals", g))
+            for item, b in zip(res["briefs"], res.pop("_briefs")):
+                item["run_id"] = save_run("brief", b)
+                ids.append(item["run_id"])
+            res["_extra_runs"] = ids
+            return res
+        return None
+
+    refresh_state = {"last": 0.0}
+
+    def auto_refresh_google():
+        """After a scan, pull fresh Google data if it's connected and the last pull is a day old."""
+        s = gsettings()
+        if not s.get("site") or not s.get("auto_refresh", True) or not gmod.credential_source():
+            return
+        import time as _t
+        if _t.time() - refresh_state["last"] < 3600 or latest("search_console", 20, lambda d: d.get("site") == s["site"]):
+            return
+        refresh_state["last"] = _t.time()
+        try:
+            launch(JobRequest(kind="opportunities", site=s["site"], property=s.get("property")))
+        except HTTPException:
+            pass
 
     @app.get("/api/health")
     def health():
@@ -314,11 +467,28 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             for i in ids:
                 if not run_path(i).exists():
                     raise HTTPException(400, f"Run not found: {i}")
+        elif req.kind in GOOGLE_KINDS:
+            if req.kind == "ga4":
+                if not (req.property or gsettings().get("property")):
+                    raise HTTPException(400, "Pick a GA4 property first")
+                if not gmod.credential_source():
+                    raise HTTPException(400, "Google isn't connected yet. Use Search > Connect Google.")
+            elif req.kind != "brief":
+                need_site(req)
+            if req.kind in ("brief", "impact") and not (req.url or "").startswith(("http://", "https://")):
+                raise HTTPException(400, "Enter the page's full URL")
+            if req.kind == "impact":
+                try:
+                    dt.date.fromisoformat(req.changed or "")
+                except ValueError as e:
+                    raise HTTPException(400, "Give the date the change went live (YYYY-MM-DD)") from e
+            if not 1 <= req.days <= 480:
+                raise HTTPException(400, "days must be between 1 and 480")
         elif not (req.url or "").startswith(("http://", "https://")):
             raise HTTPException(400, "Enter a full URL starting with https://")
         job_id = uuid.uuid4().hex[:10]
         with lock:
-            jobs[job_id] = {"id": job_id, "kind": req.kind, "target": req.url or req.config or req.label or (", ".join(req.run_ids or []) or req.kind), "status": "running",
+            jobs[job_id] = {"id": job_id, "kind": req.kind, "target": req.url or req.config or req.label or req.site or (", ".join(req.run_ids or []) or req.kind), "status": "running",
                             "started": dt.datetime.now().isoformat(timespec="seconds"), "log": []}
         threading.Thread(target=execute, args=(job_id, req), daemon=True).start()
         return jobs[job_id]
@@ -559,6 +729,97 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
         p.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
         return {"prompts": len(prompts), "added": added, "removed": len(drop)}
 
+
+    # ---------- Google connection ----------
+
+    @app.get("/api/google/status")
+    def google_status():
+        s = gmod.status()
+        s["auto_refresh"] = gsettings().get("auto_refresh", True)
+        return s
+
+    @app.post("/api/google/client")
+    def google_client(body: GoogleClientBody):
+        try:
+            obj = json.loads(body.text)
+            c = gmod.save_client_secret(obj)
+        except (json.JSONDecodeError, gmod.GoogleError) as e:
+            raise HTTPException(400, str(e)) from e
+        return {"saved": True, "client_id": c["client_id"][:12] + "…"}
+
+    @app.get("/api/google/login")
+    def google_login(request: Request):
+        c = gmod.stored_client()
+        if not c:
+            raise HTTPException(400, "Upload the OAuth client JSON from Google Cloud first")
+        host_hdr = request.headers.get("host") or "127.0.0.1:8000"
+        hostname = host_hdr.split(":")[0]
+        if hostname not in ("127.0.0.1", "localhost", "[::1]"):
+            raise HTTPException(400, "Sign in from http://127.0.0.1 on the machine running geokit")
+        redirect = f"http://{host_hdr}/"
+        state = secrets.token_urlsafe(24)
+        verifier, challenge = gmod.pkce_pair()
+        pending_logins.clear()
+        pending_logins[state] = {"verifier": verifier, "redirect": redirect, "at": dt.datetime.now().timestamp()}
+        return RedirectResponse(gmod.auth_url(c["client_id"], redirect, state, challenge), status_code=307)
+
+    def google_callback(code: str, state: str):
+        p = pending_logins.pop(state, None)
+        if not p or dt.datetime.now().timestamp() - p["at"] > 900:
+            return RedirectResponse("/search?google=expired", status_code=303)
+        try:
+            gmod.exchange_code(gmod.stored_client(), code, p["redirect"], p["verifier"])
+        except gmod.GoogleError as e:
+            return RedirectResponse("/search?google=failed&reason=" + urllib.parse.quote(str(e)[:200]), status_code=303)
+        return RedirectResponse("/search?google=connected", status_code=303)
+
+    @app.post("/api/google/logout")
+    def google_logout():
+        return {"signed_out": gmod.logout()}
+
+    @app.get("/api/google/sites")
+    def google_sites():
+        try:
+            c = gmod.Client(retries=1)
+            return {"sites": c.sites(), "properties": c.properties()}
+        except gmod.GoogleError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.put("/api/google/settings")
+    def google_settings(body: GoogleSettings):
+        return gmod.save_settings(site=body.site, property=gmod.normalise_property(body.property) if body.property else body.property,
+                                  auto_refresh=body.auto_refresh)
+
+    @app.get("/api/search")
+    def search_overview():
+        """Latest Google data for the Search page: search totals, AI traffic, opportunities, briefs, impact checks."""
+        s = gsettings()
+        out = {"site": s.get("site"), "property": s.get("property")}
+        for kind, key in (("search_console", "search"), ("opportunities", "opportunities")):
+            m = next((m for m in runs.metas(kind) if not s.get("site") or runs.load(m["id"]).get("site") == s.get("site")), None)
+            out[key + "_run"] = m["id"] if m else None
+        if out["search_run"]:
+            from . import search_console as sc
+            d = runs.load(out["search_run"])
+            out["search"] = {**sc.summary(d), "start": d.get("start"), "end": d.get("end"), "daily": d.get("daily", []),
+                             "ai_daily": (d.get("generative_ai") or {}).get("daily", []), "branded": d.get("branded"),
+                             "devices": d.get("devices", []), "inspections": d.get("inspections", []),
+                             "sitemaps": d.get("sitemaps", []), "errors": d.get("errors", []), "pulled": d.get("pulled")}
+        ref = next((m for m in runs.metas("referrals") if runs.load(m["id"]).get("live")), None) or next(iter(runs.metas("referrals")), None)
+        out["ga4_run"] = ref["id"] if ref else None
+        if ref:
+            d = runs.load(ref["id"])
+            out["ga4"] = {k: d.get(k) for k in ("ai_sessions", "total_sessions", "ai_share", "ai_conversions", "ai_revenue",
+                                                 "assistants", "ai_landing_pages", "daily", "previous", "ai_sessions_change",
+                                                 "live", "start", "end", "property")}
+        out["opportunities"] = runs.load(out["opportunities_run"]) if out["opportunities_run"] else None
+        out["briefs"] = [{"id": m["id"], "url": m["target"], "created": m.get("created"),
+                          "score": (runs.load(m["id"]).get("page_score") or {}).get("score"),
+                          "query": (runs.load(m["id"]).get("target") or {}).get("primary_query")} for m in runs.metas("brief")[:50]]
+        out["impacts"] = [{"id": m["id"], "url": m["target"], "created": m.get("created"), "verdict": runs.load(m["id"]).get("verdict"),
+                           "explain": runs.load(m["id"]).get("explain")} for m in runs.metas("impact")[:50]]
+        return out
+
     # ---------- experiments ----------
 
     @app.get("/api/experiments")
@@ -573,6 +834,8 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                 e["verdict"] = r.get("verdict")
                 brand = next((x for x in r.get("rows", []) if x["is_brand"] and x["engine"] == "all"), None)
                 e["result"] = brand
+                if r.get("explain"):
+                    e["explain"] = r["explain"]
         return exps
 
     @app.post("/api/experiments")
@@ -582,7 +845,7 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             vis = runs.metas("visibility")
             e = {"id": uuid.uuid4().hex[:8], "name": body.name[:120], "hypothesis": body.hypothesis,
                  "issue_id": body.issue_id, "urls": (body.urls or [])[:200], "metric": body.metric,
-                 "baseline_run": body.baseline_run or (vis[0]["id"] if vis else None),
+                 "baseline_run": body.baseline_run or (vis[0]["id"] if vis else None), "changed": body.changed,
                  "started": dt.datetime.now().isoformat(timespec="seconds"), "status": "running"}
             exps.insert(0, e)
             jsave(exp_file, exps)
@@ -594,6 +857,23 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
         e = next((x for x in exps if x["id"] == exp_id), None)
         if not e:
             raise HTTPException(404, "Experiment not found")
+        if (e.get("metric") or "").startswith("Google"):
+            if not e.get("urls"):
+                raise HTTPException(400, "Google experiments need the changed page URL")
+            from . import impact
+            site = gsettings().get("site")
+            if not site or not gmod.credential_source():
+                raise HTTPException(400, "Connect Google and pick a Search Console site first")
+            changed = body.changed or e.get("changed") or (e.get("started") or "")[:10]
+            res = impact.run(site, e["urls"][0], changed, 28, gsettings().get("property"))
+            rid = save_run("impact", res)
+            with lock:
+                exps = jload(exp_file, [])
+                for x in exps:
+                    if x["id"] == exp_id:
+                        x.update(result_run=rid, status="measured", verdict=res["verdict"], changed=changed)
+                jsave(exp_file, exps)
+            return {"run_id": rid, "verdict": res["verdict"]}
         if not e.get("baseline_run") or not body.test_run:
             raise HTTPException(400, "Needs a baseline and a test visibility run")
         from . import compare as cmp
@@ -720,6 +1000,20 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                 if not brand or r.get("brand") == brand:
                     rows.append(r)
         return rows
+
+    @app.api_route("/", methods=["GET", "HEAD"])
+    def root(request: Request):
+        # Google's sign-in comes back to the loopback root with ?code=&state=
+        q = request.query_params
+        if q.get("state") in pending_logins:
+            if q.get("error"):
+                pending_logins.pop(q["state"], None)
+                return RedirectResponse("/search?google=failed&reason=" + urllib.parse.quote(q["error"]), status_code=303)
+            if q.get("code"):
+                return google_callback(q["code"], q["state"])
+        if (WEB_DIR / "index.html").exists():
+            return FileResponse(WEB_DIR / "index.html")
+        return {"geokit": "API running; the dashboard isn't built"}
 
     if WEB_DIR.exists():
         app.mount("/_next", StaticFiles(directory=WEB_DIR / "_next"), name="next")
