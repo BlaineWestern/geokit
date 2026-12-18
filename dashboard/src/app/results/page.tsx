@@ -14,6 +14,7 @@ import { AiAccessView } from "@/components/views/ai-access";
 import { AuditView } from "@/components/views/audit";
 import { VisibilityView } from "@/components/views/visibility";
 import { AccuracyView, ContentView, EntityView, LogsView } from "@/components/views/other";
+import { SocialView } from "@/components/views/social";
 import { ChecklistView, CompareView, CwvView, GscView, PrTargetsView, RedirectsView, ReferralsView, RenderView } from "@/components/views/agency";
 import { api, KIND_LABEL, when, type RunSummary } from "@/lib/api";
 import { useFilters } from "@/lib/filters";
@@ -24,7 +25,7 @@ const VIEWS: Record<string, (p: { d: any }) => React.ReactNode> = {
   ai_access: AiAccessView, audit: AuditView, visibility: VisibilityView,
   accuracy: AccuracyView, entity: EntityView, content: ContentView, logs: LogsView,
   checklist: ChecklistView, gsc: GscView, pr_targets: PrTargetsView, compare: CompareView,
-  referrals: ReferralsView, cwv: CwvView, render: RenderView, redirects: RedirectsView,
+  referrals: ReferralsView, cwv: CwvView, render: RenderView, redirects: RedirectsView, social: SocialView,
 };
 
 // Modules are tabs inside Results (avoid report sprawl). Each module tab lists the scans of its kinds.
@@ -34,6 +35,7 @@ const TABS: { id: string; label: string; kinds?: string[] }[] = [
   { id: "visibility", label: "Visibility", kinds: ["visibility"] },
   { id: "ai_access", label: "AI access", kinds: ["ai_access"] },
   { id: "technical", label: "Technical", kinds: ["audit", "render", "cwv", "redirects"] },
+  { id: "social", label: "Social previews", kinds: ["social"] },
   { id: "accuracy", label: "Accuracy", kinds: ["accuracy", "entity"] },
   { id: "logs", label: "Logs & traffic", kinds: ["logs", "referrals"] },
   { id: "more", label: "More", kinds: ["content", "gsc", "pr_targets", "compare", "checklist"] },

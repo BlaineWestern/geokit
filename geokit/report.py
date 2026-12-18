@@ -9,6 +9,8 @@ from jinja2 import Environment, PackageLoader, select_autoescape
 
 
 def kind(d: dict) -> str:
+    if "social_pages" in d:
+        return "social"
     if "checklist" in d and "by_section" in d.get("summary", {}):
         return "checklist"
     if "suggested_prompts" in d and "groups" in d:
