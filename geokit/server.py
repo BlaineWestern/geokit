@@ -27,7 +27,7 @@ from . import insights
 from .report import kind as detect_kind
 
 WEB_DIR = Path(__file__).parent / "web"
-URL_KINDS = ["checklist", "audit", "ai_access", "entity", "content", "cwv", "render"]
+URL_KINDS = ["checklist", "audit", "ai_access", "entity", "content", "cwv", "render", "social"]
 CONFIG_KINDS = ["visibility", "accuracy"]
 FILE_KINDS = ["gsc", "referrals", "redirects", "logs"]       # CSV pasted or uploaded in the dashboard
 RUN_KINDS = ["pr_targets", "compare"]                # built from saved visibility runs
@@ -54,6 +54,8 @@ class JobRequest(BaseModel):
     label: str | None = None
     with_cwv: bool = False
     with_render: bool = False
+    urls: list[str] | None = None      # social: extra pages to check
+    sitemap_pages: int = 0             # social: also check up to N sitemap pages
 
 
 class ConfigBody(BaseModel):
@@ -140,6 +142,8 @@ def headline(d: dict, k: str) -> dict:
                 "value": d.get("passing_field_cwv"), "unit": f"/{len(d.get('pages', []))}"}
     if k == "render":
         return {"target": d.get("url"), "metric": d.get("verdict"), "value": None, "unit": ""}
+    if k == "social":
+        return {"target": d.get("url"), "metric": "Social previews", "value": d.get("summary", {}).get("score"), "unit": "/100"}
     if k == "redirects":
         return {"target": "redirect map", "metric": "Passing", "value": d.get("passed"), "unit": f"/{d.get('checked')}"}
     if k == "logs":
@@ -207,6 +211,11 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             elif req.kind == "render":
                 from . import render
                 res = render.run(req.url)
+            elif req.kind == "social":
+                from . import social
+                urls = [req.url] + [u for u in (req.urls or []) if u and u != req.url]
+                res = social.run(urls, sitemap=min(req.sitemap_pages, 50) if req.sitemap_pages > 1 else 0,
+                                 progress=lambda n, u: log(n, u))
             elif req.kind in FILE_KINDS:
                 up = data / "uploads"
                 up.mkdir(exist_ok=True)

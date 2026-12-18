@@ -18,6 +18,13 @@ ul.recs li{margin:4px 0}.brand td{background:#f3f6fd;font-weight:600}code{font-s
 .filters{font-size:13px;color:var(--muted);margin-top:4px}
 @page{size:A4;margin:16mm 12mm}@media print{body{background:#fff}main{padding:0;max-width:none}h2{break-before:auto;break-after:avoid}tr,.tile{break-inside:avoid}h3{break-after:avoid}a{color:inherit;text-decoration:none}}
 .v-pass{color:var(--good);font-weight:600}.v-warn{color:var(--warn);font-weight:600}.v-fail{color:var(--bad);font-weight:600}.v-manual{color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin:10px 0 16px}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:13px;break-inside:avoid}
+.card .plat{display:flex;justify-content:space-between;padding:6px 10px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line)}
+.card .img{aspect-ratio:1.91/1;background:#eef0f3 center/cover no-repeat}.card .body{padding:8px 10px}
+.card.small .row{display:flex;gap:8px;padding:8px 10px}.card.small .img{width:64px;height:64px;aspect-ratio:auto;flex:none;border-radius:6px}
+.card .dom{color:var(--muted);font-size:11px;text-transform:lowercase}.card .t{font-weight:600;margin:2px 0}.card .d{color:var(--muted)}
+.card.none .body{color:var(--bad)}
 </style></head><body><main>
 {% if b.logo or b.client or b.agency %}<div class="brandbar">
   <div>{% if b.logo %}<img src="{{ b.logo }}" alt="{{ b.client or 'Client' }} logo">{% else %}<b>{{ b.client }}</b>{% endif %}</div>
@@ -152,5 +159,26 @@ ul.recs li{margin:4px 0}.brand td{background:#f3f6fd;font-weight:600}code{font-s
 <h2>Migration redirects</h2>
 <div class="tiles"><div class="tile"><b>{{ m.passed }}/{{ m.checked }}</b>Passing</div>{% for k,n in m.problem_counts.items() %}<div class="tile"><b>{{ n }}</b>{{ k }}</div>{% endfor %}</div>
 {% set bad = m.results|rejectattr("ok")|list %}{% if bad %}<table><tr><th>Old URL</th><th>Lands on</th><th>Problems</th></tr>{% for r in bad %}<tr><td class="url">{{ r.old }}</td><td class="url">{{ r.final }} ({{ r.status }})</td><td class="v-fail">{{ r.problems|join("; ") }}</td></tr>{% endfor %}</table>{% endif %}
+{% endfor %}
+{% for so in s.social or [] %}
+<h2>Social and link previews</h2>
+<div class="tiles"><div class="tile"><b>{{ so.summary.score }}/100</b>Preview score</div><div class="tile"><b>{{ so.summary.pages }}</b>pages</div>
+{% for k,n in so.summary.problem_counts.items() if n %}<div class="tile"><b>{{ n }}</b>{{ k }}</div>{% endfor %}</div>
+<table><tr><th>Platform</th><th class="n">Score</th><th class="n">Large cards</th><th>Check it in</th></tr>
+{% for k,p in so.platforms.items() %}<tr><td>{{ p.label }}</td><td class="n">{{ p.score if p.score is not none else "–" }}</td><td class="n">{{ p.large_cards }}/{{ p.pages }}</td><td class="url">{% if p.debugger %}<a href="{{ p.debugger }}">{{ p.debugger }}</a>{% endif %}</td></tr>{% endfor %}</table>
+{% for pg in so.social_pages %}
+<h3><span class="url">{{ pg.url }}</span>{% if not pg.error %} · {{ pg.score }}/100{% endif %}</h3>
+{% if pg.error %}<p class="v-fail">{{ pg.error }}</p>{% else %}
+<div class="cards">{% for pr in pg.previews %}
+<div class="card {{ pr.layout }}"><div class="plat"><span>{{ pr.label }}</span><span>{{ pr.layout }} · {{ pr.score }}</span></div>
+{% if pr.layout == "none" %}<div class="body">No preview: {{ pr.problems[0].message if pr.problems else "" }}</div>
+{% elif pr.layout in ("small", "icon") %}<div class="row">{% if pr.image %}<div class="img" style="background-image:url('{{ pr.image }}')"></div>{% endif %}<div><div class="dom">{{ pr.domain }}</div><div class="t">{{ pr.title or "" }}</div>{% if pr.description %}<div class="d">{{ pr.description }}</div>{% endif %}</div></div>
+{% else %}{% if pr.image and pr.layout == "large" %}<div class="img" style="background-image:url('{{ pr.image }}')"></div>{% endif %}<div class="body"><div class="dom">{{ pr.site_name or pr.domain }}</div><div class="t">{{ pr.title or "" }}</div>{% if pr.description %}<div class="d">{{ pr.description }}</div>{% endif %}</div>{% endif %}
+</div>{% endfor %}</div>
+{% set probs = pg.checks + (pg.previews|map(attribute="problems")|sum(start=[])) %}
+<table><tr><th>Priority</th><th>Problem</th><th>Fix</th></tr>{% for pri in ["critical","serious","warning","notice"] %}{% for c in probs if c.priority == pri %}<tr><td class="{{ 'v-fail' if pri in ('critical','serious') else 'v-warn' if pri == 'warning' else 'muted' }}">{{ pri }}</td><td>{{ c.message }}</td><td>{{ c.fix }}</td></tr>{% endfor %}{% endfor %}</table>
+{% if pg.image %}<p class="muted">Share image: {{ pg.image.width or "?" }}×{{ pg.image.height or "?" }} {{ (pg.image.format or "")|upper }}, {{ ((pg.image.bytes or 0)/1024)|round|int }} KB, HTTP {{ pg.image.status }}.</p>{% endif %}
+{% endif %}{% endfor %}
+<p class="muted">{{ so.note }}</p>
 {% endfor %}
 </main></body></html>

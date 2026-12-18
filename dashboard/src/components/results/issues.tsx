@@ -55,7 +55,7 @@ export function IssuesTab() {
     (!chg.length || chg.includes(i.change)) && (!st.length || st.includes(i.status) || (i.change === "fixed" && chg.includes("fixed"))) &&
     (!q || (i.title + i.urls.join(" ")).toLowerCase().includes(q.toLowerCase()))), [iss.data, pri, mod, chg, st, q]);
   const selected = iss.data?.issues.find((i) => i.id === sel) ?? null;
-  const scanRuns = (runs.data || []).filter((r) => ["audit", "ai_access", "entity", "content", "accuracy", "render", "cwv", "redirects", "checklist"].includes(r.kind));
+  const scanRuns = (runs.data || []).filter((r) => ["audit", "ai_access", "entity", "content", "accuracy", "render", "cwv", "redirects", "checklist", "social"].includes(r.kind));
   const cur = scanRuns.find((r) => r.id === run);
   const sameKind = scanRuns.filter((r) => cur && r.kind === cur.kind && r.id !== cur.id);
 

@@ -33,6 +33,7 @@ const MODULES: Mod[] = [
   { kind: "content", needs: "url", help: "How easy the start page is for AI to quote." },
   { kind: "render", needs: "url", help: "Raw HTML against the page after JavaScript runs." },
   { kind: "cwv", needs: "url", help: "Core Web Vitals from PageSpeed Insights." },
+  { kind: "social", needs: "url", help: "Open Graph, X cards and icons: how a shared link looks on Facebook, LinkedIn, X, Slack, WhatsApp, iMessage, Discord and Google." },
   { kind: "visibility", needs: "config", paid: true, help: "Ask each model your prompts; mentions, citations, share of voice." },
   { kind: "accuracy", needs: "config", paid: true, help: "Check what models say about you against your facts." },
 ];
@@ -54,6 +55,7 @@ function Builder({ onStarted }: { onStarted: () => void }) {
   const [enginesIn, setEngines] = useState<string[] | null>(null);
   const [runs, setRuns] = useState(3);
   const [maxPages, setMaxPages] = useState(100);
+  const [socialPages, setSocialPages] = useState(5);
   const [query, setQuery] = useState("");
   const [judge, setJudge] = useState(false);
   const [every, setEvery] = useState("0");
@@ -79,7 +81,7 @@ function Builder({ onStarted }: { onStarted: () => void }) {
   const nFacts = parsed.data?.facts?.length ?? 0;
   const crawl = mods.includes("audit") || mods.includes("checklist");
   const est = {
-    pages: crawl ? maxPages : mods.filter((m) => ["content", "render", "cwv", "entity", "ai_access"].includes(m)).length ? 1 : 0,
+    pages: (crawl ? maxPages : mods.filter((m) => ["content", "render", "cwv", "entity", "ai_access"].includes(m)).length ? 1 : 0) + (mods.includes("social") ? socialPages : 0),
     answers: mods.includes("visibility") ? asks * engines.length * runs : 0,
     facts: mods.includes("accuracy") ? nFacts * engines.length : 0,
   };
@@ -93,7 +95,7 @@ function Builder({ onStarted }: { onStarted: () => void }) {
     return {
       kind, url: MODULES.find((m) => m.kind === kind)?.needs === "url" ? url : null,
       config: MODULES.find((m) => m.kind === kind)?.needs === "config" ? config : null,
-      max_pages: maxPages, query: query || null, judge, runs,
+      max_pages: maxPages, query: query || null, judge, runs, sitemap_pages: kind === "social" ? socialPages : 0,
       engines: engines.length ? engines : null, brand: parsed.data?.brand?.name ?? null,
     };
   }
@@ -231,6 +233,10 @@ function Builder({ onStarted }: { onStarted: () => void }) {
                 <div className="grid gap-2">
                   <Label htmlFor="mp">Max pages to crawl</Label>
                   <Input id="mp" type="number" min={1} max={5000} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value))} />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="sp">Social previews: pages to check (start URL plus sitemap pages)</Label>
+                  <Input id="sp" type="number" min={1} max={50} value={socialPages} onChange={(e) => setSocialPages(Math.max(1, Math.min(50, Number(e.target.value))))} />
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="q">Target query for the start page</Label>

@@ -183,6 +183,32 @@ def from_redirects(d: dict) -> list[dict]:
                 "Fix each to a single 301 hop to the expected URL.", count=len(v)) for k, v in groups.items()]
 
 
+SOCIAL_WHY = {"og": "Without Open Graph tags each platform guesses the title, text and image, often badly or not at all.",
+              "image": "Links with a large image card get far more attention and clicks than text-only links.",
+              "access": "If a platform's crawler is blocked or challenged, the link shows no preview there.",
+              "text": "Cut-off or missing titles make shared links look broken and lower click-through.",
+              "icon": "Icons appear next to links in iMessage, Slack, browser tabs and Google results.",
+              "consistency": "Conflicting URLs or duplicate tags make platforms pick one at random or cache the wrong version."}
+
+
+def from_social(d: dict) -> list[dict]:
+    groups: dict[str, dict] = {}
+    for pg in d.get("social_pages", []):
+        if pg.get("error"):
+            groups.setdefault("fetch_failed", {"priority": "serious", "message": pg["error"], "fix": "Check the URL loads.",
+                                               "area": "access", "urls": []})["urls"].append(pg["url"])
+            continue
+        items = [c for c in pg["checks"]] + [{**c, "area": "access" if c["code"].endswith(("_blocked", "_robots")) else
+                                              "image" if "image" in c["code"] else "text"}
+                                             for pr in pg["previews"] for c in pr["problems"]]
+        for c in items:
+            g = groups.setdefault(c["code"], {**c, "urls": []})
+            g["urls"].append(pg["url"])
+    return [_mk("social", code, g["message"] if len(set(g["urls"])) == 1 else f"{g['message']} ({len(set(g['urls']))} pages)",
+                g["priority"], g["urls"], g["message"], SOCIAL_WHY.get(g.get("area"), ""), g["fix"],
+                {"area": g.get("area")}) for code, g in groups.items()]
+
+
 def from_run(d: dict, kind: str) -> list[dict]:
     from . import checklist
     if kind == "audit":
@@ -207,6 +233,8 @@ def from_run(d: dict, kind: str) -> list[dict]:
         return from_accuracy(d)
     if kind == "redirects":
         return from_redirects(d)
+    if kind == "social":
+        return from_social(d)
     return []
 
 

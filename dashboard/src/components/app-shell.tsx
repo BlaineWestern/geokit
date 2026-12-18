@@ -4,7 +4,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import {
   Bot, ChevronsLeft, ChevronsRight, ClipboardCheck, Download, FileCog, FileText, FlaskConical, LayoutDashboard,
-  Link2, ListChecks, MessageSquareText, Play, Radar, ScrollText, ShieldCheck, Target, TriangleAlert,
+  Link2, ListChecks, MessageSquareText, Play, Radar, ScrollText, Share2, ShieldCheck, Target, TriangleAlert,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -28,6 +28,7 @@ const RESULTS: Item[] = [
   { href: "/results?tab=visibility", label: "Visibility", icon: Target, count: (s) => s?.runs_by_kind?.visibility, match: tabMatch("visibility") },
   { href: "/results?tab=answers", label: "Answers", icon: MessageSquareText, match: tabMatch("answers") },
   { href: "/results?tab=accuracy", label: "Accuracy", icon: ClipboardCheck, count: (s) => s?.runs_by_kind?.accuracy, match: tabMatch("accuracy") },
+  { href: "/results?tab=social", label: "Social previews", icon: Share2, count: (s) => s?.runs_by_kind?.social, match: tabMatch("social") },
   { href: "/results?tab=logs", label: "Logs", icon: Bot, count: (s) => s?.runs_by_kind?.logs, match: tabMatch("logs") },
 ];
 const AFTER: Item[] = [{ href: "/brands", label: "Brands & prompts", icon: FileCog }];

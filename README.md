@@ -21,6 +21,7 @@ Peec AI, Scrunch and Semrush's AI toolkit charge for monthly.
 | `geokit referrals ga4.csv` | AI assistant referral sessions, conversions and revenue from a GA4 export, plus the regex for an "AI assistants" channel group. | a GA4 export |
 | `geokit logs ... --audit audit.json` | Adds an SEO log join: per bot, which indexable pages were never fetched and which fetched URLs aren't in the crawl. Logs also break hits down by folder. | an audit JSON |
 | `geokit render URL` | Raw HTML vs the JavaScript-rendered page: words, links, headings, title, canonical, robots and schema. | Playwright |
+| `geokit social URL ... [--sitemap N]` | Social and link previews. Reads Open Graph, X card, title, description, canonical, icon and theme-colour tags from the raw HTML, checks the share image (size, format, weight, HTTP status), and fetches the page as Facebook's, LinkedIn's, X's, Slack's, WhatsApp's, iMessage's and Discord's link crawlers. Shows what each platform and a Google result would display (large card, thumbnail, text only or nothing, with cut-off text), a fix list, and a score out of 100. | nothing |
 | `geokit cwv URL ...` | Core Web Vitals (field LCP, INP, CLS at p75) and the lab score from PageSpeed Insights. | `PSI_API_KEY` for regular use |
 | `geokit redirects map.csv` | Migration check: every old URL should 301 in one hop to the expected new URL, which returns 200. | a CSV of old,new |
 | `geokit gen llms-txt audit.json` | Generators: an llms.txt from a crawl, Organization and WebSite JSON-LD from a config (`gen organization config.yaml`), and a draft FAQPage from a page's question headings (`gen faq URL`). | nothing |
@@ -88,6 +89,10 @@ The audit, ai-access, entity, logs and report commands need no keys.
 - **Retries:** every model call retries rate limits (429), overload and server errors, and dropped connections, with backoff that honours `Retry-After`. Set `retries:` per engine (default 4).
 - **Rate limits:** set `rpm:` per engine to cap requests a minute, for example `engines: {openai: {model: ..., rpm: 30}}`.
 - **Cost:** each visibility run records tokens, searches and retries per answer, and totals them per engine under `cost` (shown in the CLI and on Results › Visibility). Claude prices are built in. Add other vendors' current list prices under `pricing:` (see `geokit/costs.py`); answers without a price are counted as unpriced instead of guessed. Perplexity's own reported charge is used as is. Claude judge calls (`--judge`, accuracy) are not yet counted.
+
+### Social previews
+
+`geokit social https://www.example.co.uk --sitemap 10` checks the home page plus 9 sitemap pages. Each page gets mock-ups of its link card on Facebook, LinkedIn, X, Slack, WhatsApp, iMessage, Discord and Google, problems with fixes (missing or duplicate tags, relative or broken images, images too small or heavy for a platform, crawlers blocked by the CDN or robots.txt, og:url not matching the canonical, tags outside `<head>`, missing icons), and the tags as crawlers read them. The rules follow each platform's published guidance and observed behaviour (December 2026); character limits are approximate, so confirm key pages in Facebook's Sharing Debugger and LinkedIn's Post Inspector. In the dashboard: Run a scan › Social previews, then Results › Social previews. Problems also appear in Issues.
 
 ### Crawling large sites
 

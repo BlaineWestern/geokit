@@ -3,7 +3,7 @@
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 export type Kind = "audit" | "ai_access" | "entity" | "content" | "visibility" | "accuracy" | "logs"
-  | "checklist" | "gsc" | "pr_targets" | "compare" | "referrals" | "cwv" | "render" | "redirects";
+  | "checklist" | "gsc" | "pr_targets" | "compare" | "referrals" | "cwv" | "render" | "redirects" | "social";
 
 export const KIND_LABEL: Record<string, string> = {
   checklist: "GEO checklist",
@@ -21,6 +21,7 @@ export const KIND_LABEL: Record<string, string> = {
   cwv: "Core Web Vitals",
   render: "JavaScript render",
   redirects: "Migration redirects",
+  social: "Social previews",
 };
 
 export type RunSummary = {
@@ -129,7 +130,7 @@ export const pts = (x?: number | null) => (x === null || x === undefined ? null 
 
 export const MODULE_LABEL: Record<string, string> = {
   audit: "Technical", ai_access: "AI access", entity: "Entity", content: "On-page", accuracy: "Accuracy",
-  render: "JS render", cwv: "Web Vitals", redirects: "Redirects", checklist: "GEO checklist",
+  render: "JS render", cwv: "Web Vitals", redirects: "Redirects", checklist: "GEO checklist", social: "Social previews",
 };
 
 export function when(iso?: string | null) {

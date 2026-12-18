@@ -76,6 +76,13 @@ def main(argv=None):
     ck.add_argument("--render", action="store_true", help="Include the JavaScript render test (needs Playwright)")
     ck.add_argument("-o", "--out")
 
+    so = sub.add_parser("social", help="Open Graph and social previews: how shared links render on each platform")
+    so.add_argument("urls", nargs="+")
+    so.add_argument("--sitemap", type=int, default=0, help="Also check up to N pages from the sitemap")
+    so.add_argument("--no-probe", action="store_true", help="Skip fetching as each platform's crawler")
+    so.add_argument("--delay", type=float, default=0.0)
+    so.add_argument("-o", "--out")
+
     g = sub.add_parser("gsc", help="Mine Search Console queries for AI-style prompts")
     g.add_argument("csv", help="Search Console Queries export (CSV)")
     g.add_argument("--brand-terms", help="Comma list of brand terms to exclude")
@@ -238,6 +245,24 @@ def main(argv=None):
         res = render.run(args.url)
         print(f"{res['verdict']}: {res['advice']}")
         _write(res, args.out, "geokit-out/render.json")
+    elif args.cmd == "social":
+        from . import social
+        res = social.run(args.urls, probe_platforms=not args.no_probe, delay=args.delay, sitemap=args.sitemap,
+                         progress=lambda n, u: _prog(n, u))
+        for pg in res["social_pages"]:
+            if pg.get("error"):
+                print(f"{pg['url']}: {pg['error']}")
+                continue
+            print(f"\n{pg['url']}  score {pg['score']}/100")
+            for pr in pg["previews"]:
+                t = (pr["title"] or "(no title)")[:60]
+                print(f"  {pr['label']:<14} {pr['layout']:<6} {pr['score']:>3}  {t}")
+            worst = sorted(pg["checks"] + [c for pr in pg["previews"] for c in pr["problems"]],
+                           key=lambda c: ["critical", "serious", "warning", "notice"].index(c["priority"]))
+            for c in list({c["code"]: c for c in worst}.values())[:8]:
+                print(f"  - [{c['priority']}] {c['message']} Fix: {c['fix']}")
+        print(f"\nOverall social preview score {res['summary']['score']}/100")
+        _write(res, args.out, "geokit-out/social.json")
     elif args.cmd == "redirects":
         from . import redirects
         res = redirects.run(args.csv, args.workers)
