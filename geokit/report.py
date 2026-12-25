@@ -11,6 +11,16 @@ from jinja2 import Environment, PackageLoader, select_autoescape
 def kind(d: dict) -> str:
     if "social_pages" in d:
         return "social"
+    if d.get("kind") == "rewrite_plan":
+        return "rewrite_plan"
+    if d.get("source") == "search_console_api" and "page_queries" in d:
+        return "search_console"
+    if "rewrite_first" in d and "striking" in d:
+        return "opportunities"
+    if "page_score" in d and "recommendations" in d:
+        return "brief"
+    if "verdict" in d and "window" in d and "before" in d:
+        return "impact"
     if "checklist" in d and "by_section" in d.get("summary", {}):
         return "checklist"
     if "suggested_prompts" in d and "groups" in d:

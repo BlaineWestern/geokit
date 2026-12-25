@@ -40,8 +40,8 @@ const MODULES: Mod[] = [
 const TOOLS = [
   { kind: "compare", help: "Did a change work? Baseline against a later visibility scan, with a significance test." },
   { kind: "pr_targets", help: "Sites the models cite for your prompts, minus you and competitors: an outreach list." },
-  { kind: "gsc", help: "Search Console queries export: finds AI-style questions to track as prompts." },
-  { kind: "referrals", help: "GA4 traffic acquisition export: visits from AI assistants." },
+  { kind: "gsc", help: "Search Console queries export: finds AI-style questions to track as prompts. Connected Google? Search & rewrites pulls this live." },
+  { kind: "referrals", help: "GA4 traffic acquisition export: visits from AI assistants. Connected Google? Search & rewrites pulls this live." },
   { kind: "redirects", help: "Migration redirect map (old URL, new URL): checks every redirect." },
   { kind: "logs", help: "Web server access log (plain text, combined format): AI bot visits by purpose, last seen, and spoofing checked against vendors' published IP ranges." },
 ];
