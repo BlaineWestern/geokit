@@ -74,6 +74,20 @@ The pages are:
 - **Results:** filter by type, import JSON files from the command line, and delete results. Each type has its own view, with charts and tables.
 - **Brands and prompts:** create and edit configs.
 
+## Agency parity (v0.9)
+
+Each item matches a Propellernet GEO service or Lab tool.
+
+| Command | Matches | What it does |
+| --- | --- | --- |
+| `geokit agents tasks.yaml --site URL --as browser,ChatGPT-User,Claude-User` | Magpie | Agents try each goal (find a fact, book, enquire). Explorer agent is free; `--agent claude` lets Claude browse with tools, and its answer is checked against `expect`. Forms are filled as a dry run, never sent. Also checks robots.txt for user-triggered bots, onclick divs, unlabelled fields, JS-only pages. |
+| `geokit prompts brand.yaml --site URL --tier light\|in-depth [--gsc q.csv] [--autocomplete] [--claude] [--yaml]` | Prompt Strategy, AnswerThePublic | 25 or 100 prompts, mixed by intent (discovery, comparison, problem, brand), from site topics, question headings, Search Console, Google autocomplete and personas. |
+| `geokit persona-content brand.yaml URL [--visibility runs...] [--claude]` | AI Persona-Led Content | For each persona's prompt, the page that answers it (BM25), a 0 to 100 answer score, the fixes, and pages AI already cites. `--claude` drafts missing answers. |
+| `geokit coverage urls.csv brand.yaml [--visibility runs...]` | CoverageBook | Live check of each coverage URL: brand mentioned, link followed/nofollow/sponsored/none, date, and whether AI answers cite that publication. |
+| `geokit briefing --data-dir geokit-data` | The Invisible Concierge | What changed since the last scans, in plain sentences: visibility, competitors, sources, model changes, cost, issues fixed and new, agent scores. Schedule it daily. |
+
+Every issue now carries `effort` (low, medium, high) and `impact`; Fix first is ranked by impact for the effort (the AI Readiness Audit's ranked fixes). Add `agent_tasks:` to a brand config to run agent tests from the dashboard.
+
 ## Keys
 
 - Claude: `ant auth login` (or set `ANTHROPIC_API_KEY`). The default model is `claude-opus-5-5`; set `GEOKIT_CLAUDE_MODEL` or `engines.claude.model` to change it. If Claude declines a request on safety grounds, the API retries it on a fallback model automatically.

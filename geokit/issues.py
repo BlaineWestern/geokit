@@ -119,15 +119,50 @@ CHECK_CRITICAL = {"AI search and user bots allowed in robots.txt", "CDN/firewall
                   "Content readable without JavaScript"}
 
 
+# Effort to fix: low = a setting, tag or line of config; medium = template or content work on
+# some pages; high = engineering (rendering, architecture) or work across many pages or other sites.
+EFFORT = {
+    "robots_missing": "low", "sitemap_missing": "low", "sitemap_blocked": "low", "sitemap_noindex": "low",
+    "lang_missing": "low", "canonical_missing": "low", "canonical_bad_target": "low", "noindex": "low",
+    "jsonld_invalid": "low", "h1_multiple": "low", "h1_missing": "low", "desc_missing": "medium",
+    "title_missing": "low", "title_long": "medium", "title_short": "medium", "title_duplicate": "medium",
+    "desc_duplicate": "medium", "img_alt": "medium", "schema_incomplete": "medium", "hreflang_no_return": "medium",
+    "redirect_chain": "low", "internal_redirect": "medium", "broken": "medium", "orphan": "medium",
+    "few_inlinks": "medium", "no_link_path": "medium", "deep": "high", "thin": "high", "slow": "high",
+    "js_dependent": "high", "fetch_failed": "medium",
+}
+CHECK_EFFORT = {
+    "AI search and user bots allowed in robots.txt": "low", "llms.txt present": "low",
+    "WebSite schema on the home page": "low", "Organization schema with sameAs": "low",
+    "CDN/firewall does not block AI crawlers": "low", "sameAs profiles resolve": "low",
+    "Content readable without JavaScript": "high", "Rendered vs raw HTML parity": "high",
+    "Core Web Vitals pass (field data)": "high", "Wikidata item linked to the site": "medium",
+}
+IMPACT = {"critical": "high", "serious": "high", "warning": "medium", "notice": "low"}
+_E, _I = {"low": 1, "medium": 2, "high": 3}, {"high": 3, "medium": 2, "low": 1}
+
+
+def fix_order(issue: dict) -> float:
+    """Higher first: impact over effort, nudged by how many URLs it touches."""
+    import math
+    return round(_I[issue.get("impact", "medium")] / _E[issue.get("effort", "medium")]
+                 + 0.1 * math.log10(1 + issue.get("count", 1)), 3)
+
+
 def _slug(text: str) -> str:
     return hashlib.sha1(text.encode()).hexdigest()[:8]
 
 
 def _mk(module, code, title, priority, urls=(), detail="", why="", fix="", evidence=None, count=None):
     urls = sorted(set(u for u in urls if u))
-    return {"id": f"{module}:{code}", "module": module, "code": code, "title": title, "priority": priority,
-            "urls": urls[:500], "count": count if count is not None else max(len(urls), 1),
-            "detail": detail, "why": why, "fix": fix, "evidence": evidence or {}}
+    effort = EFFORT.get(code) or CHECK_EFFORT.get(title.split(": ", 1)[-1]) or \
+        ("low" if module in ("ai_access", "entity") else "high" if module == "accuracy" else "medium")
+    i = {"id": f"{module}:{code}", "module": module, "code": code, "title": title, "priority": priority,
+         "urls": urls[:500], "count": count if count is not None else max(len(urls), 1),
+         "detail": detail, "why": why, "fix": fix, "evidence": evidence or {},
+         "effort": effort, "impact": IMPACT.get(priority, "medium")}
+    i["fix_order"] = fix_order(i)
+    return i
 
 
 def from_audit(d: dict) -> list[dict]:
@@ -207,7 +242,29 @@ def from_run(d: dict, kind: str) -> list[dict]:
         return from_accuracy(d)
     if kind == "redirects":
         return from_redirects(d)
+    if kind == "magpie":
+        return from_magpie(d)
     return []
+
+
+def from_magpie(d: dict) -> list[dict]:
+    out = []
+    for c in d.get("site_checks", []):
+        if c["status"] in ("fail", "warn"):
+            out.append(_mk("agents", _slug(c["check"]), ("Not met: " if c["status"] == "fail" else "Partly met: ") + c["check"],
+                           "serious" if c["status"] == "fail" else "warning", [d.get("site")], detail=c.get("detail", ""),
+                           why="AI agents act for users: if they can't read or use the site, the user goes elsewhere.",
+                           fix=c.get("detail", "")))
+    for r in d.get("results", []):
+        if not r["success"]:
+            ua = r.get("user_agent", "browser")
+            out.append(_mk("agents", _slug(r["goal"] + ua), f"Agent couldn't: {r['goal']}" + (f" (as {ua})" if ua != "browser" else ""),
+                           "serious" if r.get("type") == "action" else "warning",
+                           [s["url"] for s in r.get("steps", []) if s.get("url")][-3:], detail=r.get("reason") or "",
+                           why="Assistants increasingly complete tasks for users. A task they can't finish is a lost lead.",
+                           fix="Fix what blocked the agent (see the reason and steps), then re-run the task.",
+                           evidence={"steps": r.get("steps", [])[:15]}))
+    return out
 
 
 def compare(current: list[dict], previous: list[dict] | None) -> list[dict]:

@@ -1,4 +1,5 @@
 "use client";
+import { Badge } from "@/components/ui/badge";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
@@ -113,7 +114,7 @@ export function IssuesTab() {
               {!list.length && <TableRow><TableCell colSpan={6} className="text-muted-foreground py-10 text-center">No issues match these filters.</TableCell></TableRow>}
               {list.map((i) => (
                 <TableRow key={i.id} onClick={() => setSel(i.id)} className={cn("cursor-pointer", sel === i.id && "bg-muted/60", i.change === "fixed" && "opacity-60")}>
-                  <TableCell className="pl-4"><PriorityBadge p={i.priority} /></TableCell>
+                  <TableCell className="pl-4"><PriorityBadge p={i.priority} />{i.effort && <div className="text-muted-foreground mt-1 text-[11px]">{i.effort} effort</div>}</TableCell>
                   <TableCell className="max-w-md whitespace-normal">
                     <div className="font-medium">{i.title}</div>
                     <div className="text-muted-foreground text-xs">{MODULE_LABEL[i.module] ?? i.module} · {i.target}</div>
@@ -186,7 +187,7 @@ function IssueDetail({ i, onClose }: { i: Issue; onClose?: () => void }) {
   return (
     <div className="flex flex-col gap-4 text-sm">
       {onClose && <div className="flex items-start justify-between gap-2"><h3 className="font-semibold">{i.title}</h3><button onClick={onClose} className="text-muted-foreground text-xs hover:underline">Close</button></div>}
-      <div className="flex flex-wrap items-center gap-3"><PriorityBadge p={i.priority} /><span className="text-muted-foreground text-xs">{MODULE_LABEL[i.module]} · scanned {when(i.scanned)}</span></div>
+      <div className="flex flex-wrap items-center gap-3"><PriorityBadge p={i.priority} />{i.effort && <Badge variant="outline">{i.effort} effort</Badge>}<span className="text-muted-foreground text-xs">{MODULE_LABEL[i.module]} · scanned {when(i.scanned)}</span></div>
       {i.detail && <p className="text-muted-foreground">{i.detail}</p>}
       {i.why && <section><h4 className="mb-1 font-medium">Why it matters</h4><p>{i.why}</p></section>}
       {i.fix && <section><h4 className="mb-1 font-medium">How to fix</h4><p>{i.fix}</p></section>}

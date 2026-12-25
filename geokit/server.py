@@ -29,9 +29,11 @@ from .report import kind as detect_kind
 WEB_DIR = Path(__file__).parent / "web"
 URL_KINDS = ["checklist", "audit", "ai_access", "entity", "content", "cwv", "render"]
 CONFIG_KINDS = ["visibility", "accuracy"]
-FILE_KINDS = ["gsc", "referrals", "redirects", "logs"]       # CSV pasted or uploaded in the dashboard
+SITE_CONFIG_KINDS = ["magpie", "prompt_strategy", "persona_content"]   # a site URL plus a brand config
+FILE_KINDS = ["gsc", "referrals", "redirects", "logs", "coverage"]       # CSV pasted or uploaded in the dashboard
 RUN_KINDS = ["pr_targets", "compare"]                # built from saved visibility runs
-KINDS = URL_KINDS + CONFIG_KINDS + FILE_KINDS + RUN_KINDS
+DATA_KINDS = ["briefing"]                            # built from everything saved so far
+KINDS = URL_KINDS + CONFIG_KINDS + SITE_CONFIG_KINDS + FILE_KINDS + RUN_KINDS + DATA_KINDS
 SAFE_NAME = re.compile(r"^[\w.-]+$")
 
 
@@ -54,6 +56,10 @@ class JobRequest(BaseModel):
     label: str | None = None
     with_cwv: bool = False
     with_render: bool = False
+    agent: str = "explorer"            # magpie: explorer (free) or claude (paid)
+    user_agents: list[str] | None = None   # magpie: browser, ChatGPT-User, Claude-User, Perplexity-User
+    tier: str = "light"                # prompt_strategy: light or in-depth
+    autocomplete: bool = False         # prompt_strategy
 
 
 class ConfigBody(BaseModel):
@@ -144,6 +150,16 @@ def headline(d: dict, k: str) -> dict:
         return {"target": "redirect map", "metric": "Passing", "value": d.get("passed"), "unit": f"/{d.get('checked')}"}
     if k == "logs":
         return {"target": "server logs", "metric": "AI bot hits", "value": d.get("ai_bot_hits"), "unit": ""}
+    if k == "magpie":
+        return {"target": d.get("site"), "metric": "Agent tasks done", "value": s.get("score"), "unit": "%"}
+    if k == "prompt_strategy":
+        return {"target": d.get("site") or d.get("brand"), "metric": f"Prompts ({d.get('tier')})", "value": d.get("size"), "unit": ""}
+    if k == "persona_content":
+        return {"target": d.get("site"), "metric": "Answer score", "value": s.get("avg_score"), "unit": "/100"}
+    if k == "coverage":
+        return {"target": d.get("brand"), "metric": "Followed links", "value": s.get("followed_links"), "unit": f"/{d.get('checked')}"}
+    if k == "briefing":
+        return {"target": d.get("date"), "metric": (d.get("headline") or [""])[0][:60], "value": None, "unit": ""}
     return {"target": None, "metric": None, "value": None, "unit": ""}
 
 
@@ -178,6 +194,15 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
         result = {**result, "_meta": {"id": run_id, "kind": kind, "created": dt.datetime.now().isoformat(timespec="seconds")}}
         run_path(run_id).write_text(json.dumps(result, default=str))
         return run_id
+
+    def recent_visibility(n: int) -> list[dict]:
+        out = []
+        for p in sorted(runs_dir.glob("*-visibility-*.json"), reverse=True)[:n]:
+            try:
+                out.append(json.loads(p.read_text()))
+            except json.JSONDecodeError:
+                pass
+        return out
 
     def execute(job_id: str, req: JobRequest):
         def log(*parts):
@@ -221,6 +246,11 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                 elif req.kind == "logs":
                     from . import logs as logmod
                     res = logmod.run([str(f)], verify_ips=req.fetch)
+                elif req.kind == "coverage":
+                    from . import coverage, visibility
+                    cfg = visibility.load_config(str(cfg_path(req.config or "")))
+                    res = coverage.run(coverage.read_urls(req.csv_text or ""), cfg["brand"], recent_visibility(3),
+                                       progress=lambda u, st: log(st, u))
                 else:
                     from . import redirects
                     res = redirects.run(str(f))
@@ -230,6 +260,27 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             elif req.kind == "compare":
                 from . import compare
                 res = compare.run(str(run_path(req.run_ids[0])), str(run_path(req.run_ids[1])), req.label)
+            elif req.kind == "magpie":
+                from . import magpie, visibility
+                cfg = visibility.load_config(str(cfg_path(req.config or "")))
+                tasks = cfg.get("agent_tasks") or []
+                if not tasks:
+                    raise ValueError("Add agent_tasks to the config (Brands & prompts › Agent tasks)")
+                res = magpie.run(req.url, tasks, req.agent, req.user_agents or ["browser"],
+                                 progress=lambda ua, g, ok: log(ua, g[:70], "done" if ok else "failed"))
+            elif req.kind == "prompt_strategy":
+                from . import prompts as pmod
+                res = pmod.run(str(cfg_path(req.config or "")), req.url, req.tier, None, req.autocomplete, req.judge,
+                               max_pages=min(req.max_pages, 80), progress=lambda n, u, st: log(n, st, u))
+            elif req.kind == "persona_content":
+                from . import persona_content, visibility
+                cfg = visibility.load_config(str(cfg_path(req.config or "")))
+                pages = persona_content.fetch_pages(req.url, min(req.max_pages, 80), progress=lambda n, u, st: log(n, st, u))
+                res = persona_content.build(cfg, pages, recent_visibility(3), req.judge)
+                res["site"] = req.url
+            elif req.kind == "briefing":
+                from . import briefing
+                res = briefing.build(briefing.load_runs(runs_dir))
             elif req.kind in ("visibility", "accuracy"):
                 from . import visibility
                 cfg = visibility.load_config(str(cfg_path(req.config or "")))
@@ -302,7 +353,18 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
         if req.kind in CONFIG_KINDS:
             if not cfg_path(req.config or "").exists():
                 raise HTTPException(400, "Pick a config")
+        elif req.kind in DATA_KINDS:
+            pass
+        elif req.kind in SITE_CONFIG_KINDS:
+            if not cfg_path(req.config or "").exists():
+                raise HTTPException(400, "Pick a config")
+            if not (req.url or "").startswith(("http://", "https://")):
+                raise HTTPException(400, "Enter a full URL starting with https://")
+            if req.agent not in ("explorer", "claude"):
+                raise HTTPException(400, "agent must be explorer or claude")
         elif req.kind in FILE_KINDS:
+            if req.kind == "coverage" and not cfg_path(req.config or "").exists():
+                raise HTTPException(400, "Pick the brand config")
             if not (req.csv_text or "").strip():
                 raise HTTPException(400, "Add a CSV file")
             if len(req.csv_text) > 50_000_000:
@@ -534,6 +596,7 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                      **pstats.get(x["name"], {})} for x in plist]
         return {"name": name, "personas": personas, "brand": cfg.get("brand") or {}, "competitors": cfg.get("competitors") or [],
                 "engines": engines_cfg, "runs": cfg.get("runs_per_prompt", cfg.get("runs", 1)), "facts": facts,
+                "agent_tasks": cfg.get("agent_tasks") or [],
                 "prompts": [{**x, **stats.get(x["text"], {})} for x in prompts]}
 
 
