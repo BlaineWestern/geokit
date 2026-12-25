@@ -88,6 +88,7 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
     a home-page H2 is often a slogan ("Start a conversation", "Incredible together"), so it ranks last and
     isn't used as an autocomplete seed (strength < 1)."""
     topics, questions, strength, first, article_qs = Counter(), [], Counter(), {}, []
+    h2_service: Counter = Counter()
     for p in pages:
         sig = p.get("signals") or {}
         url = p.get("final_url") or p.get("url") or ""
@@ -110,6 +111,9 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
         weighted = [(c, 3 if service else 0.5 if home else 1) for c in parts + list(sig.get("h1") or [])]
         weighted += [(c, 2 if service else 0.3) for c in (h2 if home or service else [])]
         seen = set()
+        for h in set(_clean_topic(x or "", brand_names) for x in (h2 if service else [])):
+            if h:
+                h2_service[h] += 1
         for c, wt in weighted:
             if c and c.strip().endswith("?") and 3 <= len(c.split()) <= 16:
                 questions.append(c.strip())
@@ -123,6 +127,10 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
                 topics[t] += 1
                 strength[t] = max(strength[t], wt)
                 first.setdefault(t, len(first))     # crawl order: pages near home come first
+    for t, k in h2_service.items():
+        if k >= 3 and t in topics and not any(t == _clean_topic(x, brand_names) for p in pages
+                                              for x in [*(p.get("signals", {}).get("h1") or [])]):
+            topics.pop(t)
     if len(pages) >= 5:                       # on most pages = site template ("Related work" under every case study)
         topics = Counter({t: k for t, k in topics.items() if k <= max(2, 0.4 * len(pages))})
     groups: dict[str, list[str]] = {}
@@ -141,6 +149,9 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
     if with_strength:
         return ranked, list(dict.fromkeys(questions)), dict(strength), article_qs
     return ranked, list(dict.fromkeys(questions + article_qs))
+
+
+ACRONYMS = {"seo", "sem", "smm", "sms", "llm", "mvp", "html", "nft", "rss", "hr", "msp", "lms", "fx", "rfp"}
 
 
 def _topic_key(t: str) -> str:
@@ -201,7 +212,8 @@ def templates(topic: str, brand: str, competitors: list[str], location: str | No
             (f"are {topic} worth the investment for a small organisation", "problem"),
         ]
     else:
-        a = "an" if topic[:1] in "aeiou" else "a"
+        first = topic.split()[0] if topic.split() else ""
+        a = "an" if topic[:1] in "aeiou" or (first in ACRONYMS and first[:1] in "fhlmnrsx") else "a"
         out = [
             (f"best {topic}{loc}", "discovery"),
             (f"who are the top {topic} providers{loc}", "discovery"),
@@ -376,7 +388,8 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
     return {"brand": brand, "tier": tier, "size": len(picked), "candidates": len(cands),
             "topics": [{"topic": t, "pages": k} for t, k in topics[:20]],
             "topics_from": "config" if cfg_topics else "site",
-            "suggested_topics": [] if cfg_topics else suggested,
+            "suggested_topics": suggested,
+            "saved_topics": list(cfg_topics or []),
             "intent_mix": dict(mix), "sources": dict(Counter(s for c in picked for s in c["sources"])),
             "prompts": picked, "config_prompts": config_prompts, "warnings": warnings,
             "note": "Track each prompt 3+ times per model. Prompts marked already_tracked are in your config."}

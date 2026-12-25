@@ -99,7 +99,7 @@ function ModuleTab({ kinds, runs }: { kinds: string[]; runs: RunSummary[] }) {
         </Empty>
       ) : run.error ? <Empty>{run.error}</Empty>
         : !run.data ? <Skeleton className="h-96 w-full" />
-        : View ? <View d={run.data} /> : <Empty>Unknown result type.</Empty>}
+        : View ? <View key={id} d={run.data} /> : <Empty>Unknown result type.</Empty>}
     </div>
   );
 }

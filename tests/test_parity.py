@@ -519,3 +519,16 @@ def test_topics_endpoint(tmp_path):
     assert c.post("/api/configs/x.yaml/topics", json={"topics": ["Digital PR", "digital pr", " SEO "]}).json() == {
         "topics": ["digital pr", "seo"]}
     assert c.get("/api/configs/x.yaml/parsed").json()["topics"] == ["digital pr", "seo"]
+
+
+def test_round7_template_headings_and_saved_topics():
+    from geokit import prompts as pm
+    pages = [{"url": f"https://x.co/services/{u}", "signals": {"title": f"{t} | X", "h1": [t],
+              "headings": [(2, "Tech stack"), (2, f"Why {t}")]}} for u, t in
+             [("a", "Digital PR"), ("b", "SEO services"), ("c", "Paid media"), ("d", "Content marketing")]]
+    names = [t for t, _ in pm.site_signals(pages, ["X"])[0]]
+    assert "tech stack" not in names and "digital pr" in names
+    res = pm.build({"brand": {"name": "X"}, "topics": ["seo audits"]}, pages, None, "light")
+    assert res["saved_topics"] == ["seo audits"] and res["suggested_topics"]
+    assert any("an seo audits provider" in p["text"] or "an seo" in p["text"] for p in res["prompts"]) or \
+        not any(" a seo" in p["text"] for p in res["prompts"])

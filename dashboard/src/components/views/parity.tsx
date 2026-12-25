@@ -104,7 +104,7 @@ export function PromptStrategyView({ d, runId }: { d: any; runId?: string }) {
         <Stat label="Topics found" value={d.topics.length} hint="From page titles and headings" />
         <Stat label="Sources" value={Object.keys(d.sources).length} hint={Object.entries(d.sources).map(([k, v]) => `${k} ${v}`).join(" · ")} />
       </div>
-      {(d.suggested_topics || []).length > 0 && <TopicPicker d={d} target={target} />}
+      {(d.suggested_topics || []).length > 0 && target && <TopicPicker key={target} d={d} target={target} />}
       {(d.warnings || []).map((w: string) => (
         <div key={w} className="flex items-start gap-2 rounded-lg border p-3 text-sm"><Verdict v="warn" label="Note" /><span>{w}</span></div>
       ))}
@@ -140,24 +140,35 @@ export function PromptStrategyView({ d, runId }: { d: any; runId?: string }) {
 }
 
 function TopicPicker({ d, target }: { d: any; target?: string }) {
-  const [picked, setPicked] = useState<string[]>(() => d.suggested_topics.filter((t: any) => t.strength >= 2).map((t: any) => t.topic));
+  // Start from the topics saved in the config now (not this scan's copy), so saving adds to them.
+  const saved = useData(() => api.parsedConfig(target!).then((c) => (c.topics || []) as string[]));
+  const [picked, setPicked] = useState<string[] | null>(null);
   const [extra, setExtra] = useState("");
+  const savedTopics = saved.data || [];
+  const ticks: string[] = picked ?? (savedTopics.length ? savedTopics
+    : d.suggested_topics.filter((t: any) => t.strength >= 3).map((t: any) => t.topic));
+  const options = [...savedTopics.filter((t) => !d.suggested_topics.some((s: any) => s.topic === t)).map((t) => ({ topic: t, why: "saved" })),
+    ...d.suggested_topics];
+  const toggle = (t: string, on: boolean) => setPicked(on ? [...ticks, t] : ticks.filter((y) => y !== t));
   async function save() {
     if (!target) return toast.error("No brand config matches this brand");
-    const topics = [...picked, ...extra.split(",").map((x) => x.trim()).filter(Boolean)];
+    const topics = [...ticks, ...extra.split(",").map((x) => x.trim()).filter(Boolean)];
+    const dropped = savedTopics.filter((t) => !topics.includes(t));
+    if (dropped.length && !window.confirm(`This removes ${dropped.length} saved topic(s): ${dropped.join(", ")}. Save anyway?`)) return;
     try {
       await api.setTopics(target, topics);
+      saved.refresh();
       toast.success(`${topics.length} topics saved to ${target}. Run Prompt strategy again to use them.`);
     } catch (e) { toast.error((e as Error).message); }
   }
   return (
     <Section title="Suggested topics" description="Guessed from the site. Tick what you actually sell, add any missing in customers' words, and save: the next run builds prompts from these only."
-      action={<Button size="sm" onClick={save} disabled={!picked.length && !extra.trim()}>Save topics to {target ?? "config"}</Button>}>
+      action={<Button size="sm" onClick={save} disabled={saved.loading || (!ticks.length && !extra.trim())}>Save topics to {target ?? "config"}</Button>}>
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap gap-x-5 gap-y-2">
-          {d.suggested_topics.map((t: any) => (
+          {saved.loading ? <span className="text-muted-foreground text-sm">Loading saved topics…</span> : options.map((t: any) => (
             <label key={t.topic} className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={picked.includes(t.topic)} onChange={(e) => setPicked((x) => e.target.checked ? [...x, t.topic] : x.filter((y) => y !== t.topic))} />
+              <input type="checkbox" checked={ticks.includes(t.topic)} onChange={(e) => toggle(t.topic, e.target.checked)} />
               <span>{t.topic}</span><span className="text-muted-foreground text-xs">{t.why}</span>
             </label>
           ))}
