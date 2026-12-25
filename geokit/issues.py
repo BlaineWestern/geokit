@@ -39,6 +39,14 @@ AUDIT_INFO = {
     "sitemap_noindex": ("Noindex pages in the sitemap",
                         "The sitemap should only list pages you want indexed; mixed signals waste crawl.",
                         "Remove noindex pages from the sitemap, or remove the noindex."),
+    "sitemap_broken": ("Sitemap URLs that return errors",
+                       "The sitemap tells crawlers these pages matter, but they fail. Search and AI crawlers lose trust "
+                       "in the sitemap and drop the page.",
+                       "Fix the page, or remove it from the sitemap until it works."),
+    "host_variant": ("The same page at two addresses",
+                     "www and non-www (or with and without a trailing slash) both serve the page, which splits "
+                     "links and makes duplicate titles.",
+                     "Redirect one address to the other (301) and use one in canonicals and the sitemap."),
     "sitemap_blocked": ("Sitemap URLs blocked by robots.txt",
                         "Listing a URL and blocking it sends contradictory signals.",
                         "Unblock the URLs or drop them from the sitemap."),
@@ -123,6 +131,7 @@ CHECK_CRITICAL = {"AI search and user bots allowed in robots.txt", "CDN/firewall
 # some pages; high = engineering (rendering, architecture) or work across many pages or other sites.
 EFFORT = {
     "robots_missing": "low", "sitemap_missing": "low", "sitemap_blocked": "low", "sitemap_noindex": "low",
+    "sitemap_broken": "medium", "host_variant": "low",
     "lang_missing": "low", "canonical_missing": "low", "canonical_bad_target": "low", "noindex": "low",
     "jsonld_invalid": "low", "h1_multiple": "low", "h1_missing": "low", "desc_missing": "medium",
     "title_missing": "low", "title_long": "medium", "title_short": "medium", "title_duplicate": "medium",

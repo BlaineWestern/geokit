@@ -63,9 +63,11 @@ def build(audit=None, access=None, entity=None, content=None, cwv=None, render=N
         s = audit["summary"]
         items.append(_item(T, "Crawl health score", "pass" if s["health_score"] >= 80 else
                            "warn" if s["health_score"] >= 50 else "fail", f"{s['health_score']}/100 across {s['html_pages']} pages"))
+        codes = dict(codes)
+        codes["sitemap_noindex"] = codes.get("sitemap_noindex", 0) + codes.get("sitemap_broken", 0)
         for code, label, sev in [("broken", "No broken internal URLs", "fail"),
                                  ("redirect_chain", "No redirect chains", "warn"),
-                                 ("sitemap_noindex", "Sitemap holds only indexable URLs", "fail"),
+                                 ("sitemap_noindex", "Sitemap holds only live, indexable URLs", "fail"),
                                  ("canonical_bad_target", "Canonicals point at live pages", "fail"),
                                  ("hreflang_no_return", "hreflang has return links", "warn"),
                                  ("deep", "Key pages within 4 clicks of home", "warn"),

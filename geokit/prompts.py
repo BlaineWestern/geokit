@@ -32,6 +32,14 @@ SOURCE_BOOST = {"search_console": 3, "autocomplete": 2, "site_question": 1.5, "c
 GENERIC = {"home", "about", "about us", "contact", "contact us", "blog", "news", "privacy policy", "cookie policy",
            "terms", "careers", "team", "our team", "meet the team", "services", "our services", "work", "our work",
            "case studies", "insights", "resources", "faq", "faqs", "not found", "404", "pricing", "thank you"}
+# Words that make up page furniture ("Related work", "Sectors", "Frequently asked questions", "Latest news").
+# A heading made only of these is navigation, not something the business does.
+FURNITURE = set("""about all approach article articles asked awards blog careers case clients contact cookie cookies
+culture details events explore faq faqs featured find follow frequently get go home how impact info information
+insights jobs latest learn list menu more mission news newsletter next our partners people posts previous privacy
+process questions read recent related resources results search sector sectors see services share sign stories studies
+study subscribe team terms testimonials thank thanks touch updates us values view we what who why work works you
+your""".split())
 
 
 def _clean_topic(t: str, brand_names: list[str]) -> str | None:
@@ -44,6 +52,8 @@ def _clean_topic(t: str, brand_names: list[str]) -> str | None:
     if not t or t in GENERIC or t.endswith("?") or not (1 <= len(words) <= 6) or len(t) < 4:
         return None
     if re.search(r"\d{4}|page \d|\bcookie|\bprivacy", t):
+        return None
+    if all(w in FURNITURE for w in re.findall(r"[a-z]+", t)):
         return None
     return t
 
@@ -64,7 +74,15 @@ def site_signals(pages: list[dict], brand_names: list[str]) -> tuple[list[tuple[
             if t and t not in seen:
                 seen.add(t)
                 topics[t] += 1
+    if len(pages) >= 5:                       # on most pages = site template ("Related work" under every case study)
+        topics = Counter({t: k for t, k in topics.items() if k <= max(2, 0.4 * len(pages))})
     return topics.most_common(40), list(dict.fromkeys(questions))
+
+
+def on_topic(suggestion: str, seed: str) -> bool:
+    """Keep an autocomplete suggestion only if it still contains every word of the seed topic."""
+    sw = set(re.findall(r"[a-z0-9]+", suggestion.lower()))
+    return all(w in sw for w in re.findall(r"[a-z0-9]+", seed.lower()) if w not in ("best", "a", "the", "of", "for"))
 
 
 def autocomplete(seed: str, http: Http | None = None, hl: str = "en-GB") -> list[str]:
@@ -148,8 +166,12 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
     existing = {p["text"].lower() if isinstance(p, dict) else str(p).lower() for p in cfg.get("prompts", [])}
 
     topics, questions = site_signals(pages or [], names)
-    topic_names = [t for t, _ in topics] or [t for p in cfg.get("prompts", [])
-                                             for t in (p.get("tags", []) if isinstance(p, dict) else [])]
+    # Topics you set in the config come first; then the site's; then tags on existing prompts.
+    cfg_topics = [str(t).lower() for t in cfg.get("topics") or []]
+    if cfg_topics:
+        topics = [(t, 5) for t in cfg_topics] + [(t, k) for t, k in topics if t not in cfg_topics]
+    topic_names = [t for t, _ in topics] or list(dict.fromkeys(
+        t for p in cfg.get("prompts", []) for t in (p.get("tags", []) if isinstance(p, dict) else [])))
     cands: dict[str, dict] = {}
 
     def add(text, source, topic=None, intent=None, persona=None, weight=0.0):
@@ -180,9 +202,9 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
     if use_autocomplete:
         fetch = suggest or (lambda s: autocomplete(s, http))
         for t in topic_names[:8]:
-            for s in fetch(t)[:8]:
+            for s in [x for x in fetch(t) if on_topic(x, t)][:8]:
                 add(s, "autocomplete", t, weight=0.3)
-            for s in fetch(f"best {t}")[:5]:
+            for s in [x for x in fetch(f"best {t}") if on_topic(x, t)][:5]:
                 add(s, "autocomplete", t, weight=0.3)
     if use_claude and topic_names:
         for p in claude_prompts(brand, topic_names, personas, n=min(40, n)):
@@ -204,12 +226,19 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
         c["priority"] = "high" if i < n * 0.3 else "medium" if i < n * 0.7 else "low"
         c["score"] = round(c["score"], 2)
     mix = Counter(c["intent"] for c in picked)
+    warnings = []
+    if len(picked) < n:
+        warnings.append(f"Only {len(picked)} of {n} prompts: the site gave {len(topics)} usable topics. Add topics: "
+                        "(what you sell, in customers' words) to the config, or use Search Console (--gsc), "
+                        "autocomplete or Claude to fill the set.")
+    if not topics:
+        warnings.append("No topics found on the site: pages may be thin, failing, or all navigation headings.")
     config_prompts = [{"text": c["text"], "tags": [x for x in [c["intent"], c["topic"]] if x],
                        **({"personas": c["personas"]} if c["personas"] else {})} for c in picked]
     return {"brand": brand, "tier": tier, "size": len(picked), "candidates": len(cands),
             "topics": [{"topic": t, "pages": k} for t, k in topics[:20]],
             "intent_mix": dict(mix), "sources": dict(Counter(s for c in picked for s in c["sources"])),
-            "prompts": picked, "config_prompts": config_prompts,
+            "prompts": picked, "config_prompts": config_prompts, "warnings": warnings,
             "note": "Track each prompt 3+ times per model. Prompts marked already_tracked are in your config."}
 
 

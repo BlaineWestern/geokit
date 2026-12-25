@@ -88,7 +88,8 @@ def to_pdf(html_path: str, pdf_path: str) -> Path:
     """Print the HTML report to PDF with Playwright (Chromium). Set GEOKIT_CHROME to use an existing browser."""
     import os
     from playwright.sync_api import sync_playwright
-    kw = {"executable_path": os.environ["GEOKIT_CHROME"]} if os.environ.get("GEOKIT_CHROME") else {}
+    from .render import browser_kw
+    kw = browser_kw()
     with sync_playwright() as pw:
         b = pw.chromium.launch(**kw)
         page = b.new_page()

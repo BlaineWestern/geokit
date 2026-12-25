@@ -67,6 +67,11 @@ def load_sitemap_urls(http: Http, start: str, robots_text: str, limit: int = 500
     return found, urls[:limit]
 
 
+def page_identity(url: str) -> str:
+    u = urlparse(url)
+    return f"{(u.hostname or '').lower().removeprefix('www.')}{u.path.rstrip('/') or '/'}" + (f"?{u.query}" if u.query else "")
+
+
 def crawl(start_url: str, max_pages: int = 200, http: Http | None = None, respect_robots: bool = True,
           progress=None, workers: int = 4):
     """Breadth-first crawl. Each wave of queued URLs is fetched by `workers` threads, then the
@@ -85,6 +90,7 @@ def crawl(start_url: str, max_pages: int = 200, http: Http | None = None, respec
 
     pages, inlinks = {}, defaultdict(set)
     queue, queued = deque([start_url]), {start_url}
+    finals = {}   # page identity (host without www, path without trailing slash) -> first URL that reached it
     # Follow internal links first so the crawl reflects site structure; sitemap URLs fill any
     # remaining budget, which is how orphan pages get found.
     sitemap_queue = deque(u for u in sitemap_urls if same_site(u, start_url) and u != start_url)
@@ -117,6 +123,12 @@ def crawl(start_url: str, max_pages: int = 200, http: Http | None = None, respec
                 rec = {"url": url, "final_url": f.final_url, "status": f.status, "error": f.error,
                        "elapsed_ms": f.elapsed_ms, "redirects": f.redirects,
                        "x_robots_tag": f.headers.get("x-robots-tag"), "content_type": f.headers.get("content-type")}
+                key = page_identity(f.final_url or url)
+                if f.status and f.status < 400 and key in finals and finals[key] != url:
+                    rec["duplicate_of"] = finals[key]    # www/non-www or slash variant of a page already crawled
+                    sig = None
+                elif f.status and f.status < 400:
+                    finals.setdefault(key, url)
                 if sig is not None:
                     rec["signals"] = sig.to_dict()
                     rec["_jsonld"] = sig.jsonld
@@ -170,6 +182,13 @@ def analyse(crawl_result: dict) -> dict:
         if st >= 400:
             src = inlinks.get(url, [])[:3]
             issues.append(issue("error", "broken", f"HTTP {st}. Linked from: {', '.join(src) or 'sitemap'}", url))
+            if url in crawl_result["sitemap_urls"]:
+                issues.append(issue("error", "sitemap_broken", f"URL is in the sitemap but returns HTTP {st}.", url))
+            continue
+        if p.get("duplicate_of"):
+            if not p.get("redirects"):
+                issues.append(issue("warning", "host_variant",
+                                    f"Same page as {p['duplicate_of']} at another address, without a redirect.", url))
             continue
         if len(p.get("redirects") or []) > 1:
             issues.append(issue("warning", "redirect_chain", f"{len(p['redirects'])} redirects before {p['final_url']}", url))

@@ -509,6 +509,8 @@ def main(argv=None):
             print(prompts.to_yaml(res))
         else:
             print(f"{res['size']} prompts from {res['candidates']} candidates · mix {res['intent_mix']}")
+            for w in res.get("warnings", []):
+                print(" !", w, file=sys.stderr)
             for p_ in res["prompts"]:
                 print(f"  [{p_['priority']:<6}] {p_['intent']:<10} {p_['text']}")
         _write(res, args.out, "geokit-out/prompts.json")

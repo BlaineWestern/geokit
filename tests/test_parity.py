@@ -213,3 +213,125 @@ def test_server_new_kinds(tmp_path, agent_site):
     assert any(i["module"] == "agents" for i in iss)
     bad = c.post("/api/jobs", json={"kind": "magpie", "url": agent_site, "config": "acme.yaml", "agent": "rm -rf"})
     assert bad.status_code == 400
+
+
+def _serve(pages, status=None):
+    import http.server, threading  # noqa: E401
+    status = status or {}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            path = self.path.rstrip("/") or "/"
+            b = pages.get(path, "nope").encode()
+            self.send_response(status.get(path, 200 if path in pages else 404))
+            self.send_header("Content-Type", "text/plain" if path.endswith(".txt") else
+                             "application/xml" if path.endswith(".xml") else "text/html")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def test_explorer_live_bugs():
+    pages = {
+        "/": '<html><head><title>Studio</title></head><body><h1>We build websites</h1>'
+             '<a href="/about">About us</a> <a href="/work/">Our work</a> <a href="/work#top">Work again</a></body></html>',
+        "/about": '<html><head><title>About</title></head><body><h1>Our team</h1><p>The studio is run by its founder, '
+                  'Sam, with a small team.</p><a href="mailto:hello@studio.test">Email us</a></body></html>',
+        "/work": "<html><head><title>Work</title></head><body><h1>Projects</h1><p>Case study: a charity website.</p></body></html>",
+    }
+    srv, url = _serve(pages)
+    try:
+        res = magpie.run(url, [{"goal": "Find who runs the studio"}, {"goal": "Find a case study or past project"},
+                               {"goal": "Find how to contact the studio", "type": "action"},
+                               {"goal": "Find the price of a website"}])
+    finally:
+        srv.shutdown()
+    r = {x["goal"]: x for x in res["results"]}
+    assert r["Find who runs the studio"]["success"] and r["Find who runs the studio"]["answer_url"].endswith("/about")
+    assert r["Find a case study or past project"]["success"]
+    c = r["Find how to contact the studio"]
+    assert c["success"] and "hello@studio.test" in c["answer"]
+    assert not r["Find the price of a website"]["success"]
+    # /work/ and /work#top are one page: never opened twice
+    opened = [magpie.page_key(s["url"]) for x in res["results"] for s in x["steps"] if s["action"] == "open"]
+    for x in res["results"]:
+        keys = [magpie.page_key(s["url"]) for s in x["steps"] if s["action"] == "open"]
+        assert len(keys) == len(set(keys)), keys
+    assert opened
+    assert any("Very little text" in n for x in res["results"] for n in x["notes"])
+    assert not any("JavaScript" in b for x in res["results"] for b in x["blockers"])
+
+
+def test_home_page_error_is_reported_as_error():
+    srv, url = _serve({"/": "<html><body>Application error</body></html>"}, {"/": 500})
+    try:
+        res = magpie.run(url, [{"goal": "Find the services"}])
+    finally:
+        srv.shutdown()
+    checks = {c["check"]: c for c in res["site_checks"]}
+    assert checks["Home page loads"]["status"] == "fail" and "500" in checks["Home page loads"]["detail"]
+    assert "Main content readable without JavaScript" not in checks
+    assert "server failed" in res["results"][0]["blockers"][0]
+
+
+def test_prompt_topics_skip_page_furniture():
+    from geokit import prompts as pm
+    pages = [{"signals": {"title": f"Case {i} | Acme", "h1": [f"Charity website {i}"],
+                          "headings": [(2, "Related work"), (2, "Sectors"), (2, "Frequently asked questions")]}}
+             for i in range(6)] + [{"signals": {"title": "Accessible web design | Acme", "h1": ["Accessible web design"],
+                                                "headings": [(2, "Latest news")]}}]
+    topics, _ = pm.site_signals(pages, ["Acme"])
+    names = [t for t, _ in topics]
+    assert "accessible web design" in names
+    assert not {"related work", "sectors", "frequently asked questions", "latest news"} & set(names)
+    assert pm.on_topic("accessible web design checklist", "accessible web design")
+    assert not pm.on_topic("related works ao3", "accessible web design")
+    res = pm.build({"brand": {"name": "Acme"}, "topics": ["sanity cms websites"]}, pages, None, "light",
+                   use_autocomplete=True, suggest=lambda s: [f"{s} uk", "best buy frequently asked questions"])
+    assert not any("best buy" in p["text"] for p in res["prompts"])
+    assert any("sanity cms websites" in p["text"] for p in res["prompts"])
+    thin = pm.build({"brand": {"name": "Acme"}}, [], None, "light")
+    assert thin["size"] < 25 and thin["warnings"]
+
+
+def test_audit_server_errors_and_duplicate_addresses():
+    from geokit import ai_access, checklist
+    sm = ('<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+          "<url><loc>{u}/</loc></url><url><loc>{u}/a</loc></url></urlset>")
+    pages = {"/a": "<html><head><title>A page</title></head><body><a href='/a/'>again</a> <a href='/'>home</a> "
+                   + "words " * 300 + "</body></html>",
+             "/": "<html><body>Application error</body></html>",
+             "/robots.txt": "User-agent: *\nAllow: /\nSitemap: /sitemap.xml"}
+    srv, url = _serve(pages, {"/": 500})
+    pages["/sitemap.xml"] = sm.format(u=url)
+    pages["/robots.txt"] = f"User-agent: *\nAllow: /\nSitemap: {url}/sitemap.xml"
+    try:
+        a = audit.run(url + "/a", max_pages=10)
+        acc = ai_access.run(url + "/", check_common_crawl=False)
+        ch = checklist.run(url + "/", "Acme", max_pages=10, delay=0)
+    finally:
+        srv.shutdown()
+    codes = {i["code"] for i in a["issues"]}
+    assert "sitemap_broken" in codes and "host_variant" in codes
+    assert "dup_title" not in codes and "title_duplicate" not in codes
+    assert "HTTP 500" in acc["recommendations"][0]
+    assert not any("Server-render" in r for r in acc["recommendations"])
+    sm_item = next(i for i in ch["checklist"] if i["check"].startswith("Sitemap holds"))
+    assert sm_item["status"] == "fail"
+
+
+def test_persona_content_brand_name_is_not_an_answer():
+    cfg = {"brand": {"name": "Contiguous Studio", "domains": ["contiguous.studio"]},
+           "prompts": ["how much does Contiguous Studio charge", "who owns Contiguous Studio"]}
+    pages = [{"url": "https://contiguous.studio/work", "title": "Work | Contiguous Studio", "headings": ["Selected work"],
+              "text": "Contiguous Studio. Selected work for charities and cultural organisations.", "signals": {}}]
+    res = persona_content.build(cfg, pages)
+    assert all(r["score"] <= 25 for r in res["rows"])
+    assert res["summary"]["new_pages_needed"] == 2

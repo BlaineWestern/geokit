@@ -64,9 +64,14 @@ def page_text(html: str) -> tuple[str, list[str]]:
     return text, heads
 
 
-def score_page(prompt: str, persona: dict | None, page: dict, rel: float) -> tuple[int, list[dict], list[str]]:
-    """0-100 answerability score, the checks behind it, and recommendations."""
-    q = set(toks(prompt))
+THIN_WORDS = 150
+
+
+def score_page(prompt: str, persona: dict | None, page: dict, rel: float,
+               brand_terms: set[str] = frozenset()) -> tuple[int, list[dict], list[str]]:
+    """0-100 answerability score, the checks behind it, and recommendations.
+    The brand's own name doesn't count as covering the question: every page of the site says it."""
+    q = set(toks(prompt)) - set(brand_terms) or set(toks(prompt))
     text, heads, sig = page["text"], page["headings"], page["signals"]
     first = toks(" ".join(text.split()[:120]))
     early = len(q & set(first)) / len(q) if q else 0
@@ -77,8 +82,10 @@ def score_page(prompt: str, persona: dict | None, page: dict, rel: float) -> tup
     trust = bool(sig.get("author")) + bool(sig.get("date_modified") or sig.get("date_published"))
     pw = set(toks(persona["context"])) - {"lead", "work", "team", "company", "run"} if persona else set()
     persona_fit = len(pw & set(toks(text))) / len(pw) if pw else None
+    n_words = len(text.split())
     checks = [
         {"check": "Covers the question's key terms", "value": round(coverage, 2), "ok": coverage >= 0.7},
+        {"check": f"Enough text to answer ({THIN_WORDS}+ words)", "value": n_words, "ok": n_words >= THIN_WORDS},
         {"check": "Answers near the top (first 120 words)", "value": round(early, 2), "ok": early >= 0.5},
         {"check": "A heading matches the question", "value": matching_head, "ok": matching_head},
         {"check": "Lists, tables or question headings", "value": structure, "ok": structure >= 2},
@@ -88,10 +95,16 @@ def score_page(prompt: str, persona: dict | None, page: dict, rel: float) -> tup
         checks.append({"check": f"Speaks to {persona['name']}", "value": round(persona_fit, 2), "ok": persona_fit >= 0.3})
     score = 30 * min(1, coverage) + 25 * min(1, early * 1.5) + 15 * matching_head + 15 * structure / 3 + 5 * trust / 2
     score += 10 * (persona_fit if persona_fit is not None else 1)
+    if coverage < 0.5:
+        score = min(score, 25)
+    if n_words < THIN_WORDS:
+        score = min(score, 35)
     recs = []
     if coverage < 0.5 or rel <= 0:
         recs.append("No page really covers this. Create one built around this question.")
     else:
+        if n_words < THIN_WORDS:
+            recs.append(f"The page has only {n_words} words: too little for an AI answer to quote. Add a real answer.")
         if not matching_head:
             recs.append(f"Add an H2 phrased like the question: \"{prompt[:1].upper() + prompt[1:]}?\"")
         if early < 0.5:
@@ -116,6 +129,8 @@ def build(cfg: dict, pages: list[dict], visibility_runs: list[dict] | None = Non
         for r in run.get("records", []):
             for u in r.get("analysis", {}).get("entities", {}).get(cfg["brand"]["name"], {}).get("cited_urls", []):
                 cited[(r["prompt"], u.rstrip("/"))] += 1
+    brand_terms = set(toks(" ".join([cfg["brand"]["name"]] + list(cfg["brand"].get("aliases", []))
+                                    + [d.split(".")[0].removeprefix("www") for d in cfg["brand"].get("domains", [])])))
     rows = []
     for p in cfg.get("prompts", []):
         text = p["text"] if isinstance(p, dict) else str(p)
@@ -124,7 +139,8 @@ def build(cfg: dict, pages: list[dict], visibility_runs: list[dict] | None = Non
         for name in who or [None]:
             persona = personas.get(name) if name else None
             q = toks(text + " " + (persona["context"] if persona else ""))
-            sc = bm.scores(toks(text)) if bm else []
+            qt = [t for t in toks(text) if t not in brand_terms] or toks(text)
+            sc = bm.scores(qt) if bm else []
             best = max(range(len(sc)), key=lambda i: sc[i]) if sc else None
             if best is None or sc[best] <= 0:
                 rows.append({"prompt": text, "persona": name, "page": None, "score": 0, "relevance": 0,
@@ -132,7 +148,7 @@ def build(cfg: dict, pages: list[dict], visibility_runs: list[dict] | None = Non
                              "ai_cites_page": 0})
                 continue
             pg = pages[best]
-            s, checks, recs = score_page(text, persona, pg, sc[best])
+            s, checks, recs = score_page(text, persona, pg, sc[best], brand_terms)
             alt = sorted(range(len(sc)), key=lambda i: -sc[i])[1:3]
             rows.append({"prompt": text, "persona": name, "page": pg["url"], "title": pg["title"], "score": s,
                          "relevance": round(sc[best], 2), "checks": checks, "recommendations": recs,
@@ -157,7 +173,9 @@ def build(cfg: dict, pages: list[dict], visibility_runs: list[dict] | None = Non
     rows.sort(key=lambda r: r["score"])
     return {"brand": cfg["brand"]["name"], "pages_checked": len(pages), "prompts_checked": len(rows),
             "summary": {"avg_score": round(sum(r["score"] for r in rows) / len(rows)) if rows else None,
-                        "gaps": len(gaps), "new_pages_needed": sum(1 for r in rows if not r["page"] or r["relevance"] <= 0),
+                        "gaps": len(gaps),
+                        "new_pages_needed": sum(1 for r in rows if not r["page"] or r["relevance"] <= 0
+                                                or any(x.startswith("No page") for x in r["recommendations"])),
                         "by_persona": by_persona},
             "rows": rows}
 
@@ -182,13 +200,16 @@ def fetch_pages(site_url: str, max_pages: int = 60, progress=None) -> list[dict]
     from . import audit
     http = Http()
     cr = audit.crawl(site_url, max_pages=max_pages, http=http, progress=progress)
-    out = []
+    out, seen = [], set()
     for url, rec in cr["pages"].items():
         if not rec.get("signals"):
             continue
         f = http.get(url)
         if not (f.ok and f.text):
             continue
+        if audit.page_identity(f.final_url) in seen:
+            continue
+        seen.add(audit.page_identity(f.final_url))
         text, heads = page_text(f.text)
         sig = parse(f.final_url, f.text).to_dict()
         out.append({"url": f.final_url, "title": sig.get("title") or "", "text": text, "headings": heads, "signals": sig})

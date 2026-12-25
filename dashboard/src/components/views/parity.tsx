@@ -104,6 +104,9 @@ export function PromptStrategyView({ d, runId }: { d: any; runId?: string }) {
         <Stat label="Topics found" value={d.topics.length} hint="From page titles and headings" />
         <Stat label="Sources" value={Object.keys(d.sources).length} hint={Object.entries(d.sources).map(([k, v]) => `${k} ${v}`).join(" · ")} />
       </div>
+      {(d.warnings || []).map((w: string) => (
+        <div key={w} className="flex items-start gap-2 rounded-lg border p-3 text-sm"><Verdict v="warn" label="Note" /><span>{w}</span></div>
+      ))}
       <Section title="Intent mix" description="Discovery and problem prompts are where new customers meet AI answers; brand prompts check what AI says about you.">
         <div className="grid gap-2">
           {mix.map(([k, v]) => (

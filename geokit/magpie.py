@@ -76,6 +76,19 @@ class View:
     forms: list = field(default_factory=list)   # [Form]
     blockers: list = field(default_factory=list)
     notes: list = field(default_factory=list)
+    headings: list = field(default_factory=list)
+    contacts: list = field(default_factory=list)   # [(kind, value)] from mailto: and tel: links
+
+
+def page_key(url: str) -> str:
+    """One key per page: www and non-www, trailing slash and fragment don't make a new page."""
+    u = urlparse(url)
+    host = (u.hostname or "").lower().removeprefix("www.")
+    return f"{host}{u.path.rstrip('/') or '/'}" + (f"?{u.query}" if u.query else "")
+
+
+SPA_ROOT = re.compile(r'<div[^>]+id=["\'](root|app|__next|__nuxt|svelte)["\'][^>]*>\s*</div>', re.I)
+NOSCRIPT_JS = re.compile(r"<noscript[^>]*>[^<]{0,300}(enable|requires?|turn on)[^<]{0,40}javascript", re.I)
 
 
 def _label_for(soup, el) -> str:
@@ -129,7 +142,7 @@ class Site:
         ua = AGENT_UAS.get(user_agent or "", BROWSER_UA)
         self.http = http or Http(user_agent=ua)
         self.http.user_agent = ua
-        self.cache: dict[str, View] = {}
+        self.cache: dict[str, View] = {}   # keyed by page_key
         self.rp = None
         if self.ua_token and respect_robots:
             r = self.http.get(origin(self.start) + "/robots.txt")
@@ -140,11 +153,12 @@ class Site:
 
     def view(self, url: str) -> View:
         url = normalise(url, self.start)
-        if url in self.cache:
-            return self.cache[url]
+        key = page_key(url)
+        if key in self.cache:
+            return self.cache[key]
         if self.rp is not None and not self.rp.can_fetch(self.ua_token, url):
             v = View(url, None, blockers=[f"robots.txt disallows {self.ua_token}"])
-            self.cache[url] = v
+            self.cache[key] = v
             return v
         f = self.http.get(url)
         self.fetches += 1
@@ -153,6 +167,8 @@ class Site:
             v.blockers.append(f"Could not fetch: {f.error}")
         elif f.status in (401, 403, 429, 503):
             v.blockers.append(f"HTTP {f.status}: the server refused this agent")
+        elif f.status >= 500:
+            v.blockers.append(f"HTTP {f.status}: the server failed (an error page, not content)")
         elif f.status >= 400:
             v.blockers.append(f"HTTP {f.status}")
         if f.ok and f.is_html and f.text:
@@ -161,7 +177,13 @@ class Site:
             v.forms = parse_forms(v.url, soup)
             for a in soup.find_all("a", href=True):
                 href = a["href"].strip()
-                if href.startswith(("mailto:", "tel:", "javascript:", "#")):
+                if href.startswith(("mailto:", "tel:")):
+                    kind_, val = href.split(":", 1)
+                    val = val.split("?")[0].strip()
+                    if val and (kind_, val) not in v.contacts:
+                        v.contacts.append(("email" if kind_ == "mailto" else "phone", val))
+                    continue
+                if href.startswith(("javascript:", "#")):
                     continue
                 absu = normalise(href, v.url)
                 if same_site(absu, self.start):
@@ -171,12 +193,16 @@ class Site:
             if fake:
                 v.notes.append(f"{len(fake)} clickable elements are divs or spans with onclick, "
                                "which agents can't see as links or buttons")
+            v.headings = [h.get_text(" ", strip=True) for h in soup.find_all(["h1", "h2", "h3"])][:40]
             for t in soup(["script", "style", "noscript", "template", "svg"]):
                 t.decompose()
             v.text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
-            if len(v.text) < 200 and len(f.text) > 2000:
-                v.blockers.append("Almost no text without JavaScript: the content needs a browser to render")
-        self.cache[url] = v
+            if len(v.text) < 200:
+                if SPA_ROOT.search(f.text) or NOSCRIPT_JS.search(f.text):
+                    v.blockers.append("Almost no text without JavaScript: the content needs a browser to render")
+                else:
+                    v.notes.append(f"Very little text on {urlparse(v.url).path or '/'} ({len(v.text.split())} words)")
+        self.cache[key] = v
         return v
 
 
@@ -185,6 +211,47 @@ class Site:
 def found(expect: list[str], text: str) -> bool:
     t = (text or "").lower()
     return bool(expect) and all(e.lower() in t for e in expect)
+
+
+GOAL_STOP = set("find out see look show tell me us about details information info any some does offer offers "
+                "provide provides list".split())
+SYNONYMS = {
+    "price": {"price", "prices", "pricing", "cost", "costs", "fee", "fees", "£", "$", "€", "rate", "rates", "budget"},
+    "contact": {"contact", "email", "phone", "call", "enquiry", "enquiries", "touch", "hello"},
+    "services": {"services", "service", "what we do", "offer", "expertise", "capabilities"},
+    "case": {"case", "study", "studies", "work", "projects", "project", "portfolio", "clients"},
+    "who": {"team", "founder", "founders", "about", "people", "director", "studio"},
+    "runs": {"team", "founder", "founders", "director", "lead", "led"},
+    "owns": {"founder", "owner", "director", "team"},
+}
+
+
+def _expand(w: str) -> set[str]:
+    return SYNONYMS.get(w, set()) | {w, w.rstrip("s")}
+
+
+def answer_score(goal: str, v: View, ignore: set[str] = frozenset()) -> float:
+    """0-1: how well a page answers a find goal with no expected words. Each content word of the goal
+    (or a synonym) must appear in the page; words in the title or a heading count fully, in the body half."""
+    if re.search(r"\bor\b", goal):                      # "a case study or past project": any alternative will do
+        return max(_answer_score(a, v, ignore) for a in re.split(r"\bor\b", goal))
+    return _answer_score(goal, v, ignore)
+
+
+def _answer_score(goal: str, v: View, ignore: set[str] = frozenset()) -> float:
+    terms = [w for w in words(goal) if w not in GOAL_STOP and w not in ignore]
+    if not terms or not v.text or (v.status or 0) >= 400:
+        return 0.0
+    head = (v.title + " " + " ".join(v.headings) + " " + v.url.replace("-", " ").replace("/", " ")).lower()
+    body = v.text.lower()
+    got = 0.0
+    for t in terms:
+        syn = _expand(t)
+        if any(x in head for x in syn):
+            got += 1
+        elif any(x in body for x in syn):
+            got += 0.5
+    return got / len(terms)
 
 
 def form_fit(form: Form, goal: str) -> float:
@@ -213,20 +280,36 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
     start = normalise(task.get("start") or site.start, site.start)
     frontier = [(0.0, 0, start, None)]   # (-score, depth, url, via link text)
     seen, steps, blockers, notes = set(), [], [], []
+    brand = words(urlparse(site.start).hostname.removeprefix("www.").split(".")[0]) if urlparse(site.start).hostname else set()
+    contact_goal = kind == "action" and bool(words(goal) & SYNONYMS["contact"]) or bool(words(goal) & {"email", "phone"})
+    best_find = (0.0, None, 0)
     t0 = time.monotonic()
     while frontier and len(steps) < max_steps:
         frontier.sort(key=lambda x: (x[0], x[1]))
         _, depth, url, via = frontier.pop(0)
-        if url in seen:
+        if page_key(url) in seen:
             continue
-        seen.add(url)
+        seen.add(page_key(url))
         v = site.view(url)
+        if page_key(v.url) != page_key(url):       # redirected to a page already read
+            if page_key(v.url) in seen:
+                continue
+            seen.add(page_key(v.url))
         steps.append({"action": "open", "url": v.url, "via": via, "status": v.status, "depth": depth})
         blockers += [b for b in v.blockers if b not in blockers]
         notes += [n for n in v.notes if n not in notes]
         if kind == "find" and expect and found(expect, v.text):
             return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
                            answer=_snippet(v.text, expect[0]))
+        if kind == "find" and not expect:
+            sc = answer_score(goal, v, brand)
+            if sc >= 0.99:
+                return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
+                               answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2),
+                               note="No expected answer set: judged by the page's title, headings and text. "
+                                    "Add expect: to check the answer itself.")
+            if sc > best_find[0]:
+                best_find = (sc, v, depth)
         if kind == "action":
             best = max(v.forms, key=lambda f: form_fit(f, goal), default=None)
             if best and form_fit(best, goal) >= 0.34:
@@ -241,7 +324,19 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
                 lw = words(text) | words(urlparse(link).path.replace("-", " ").replace("/", " "))
                 score = len(g & lw) + (0.5 if any(x in lw for x in ("contact", "book", "pricing", "prices")) and kind == "action" else 0)
                 frontier.append((-score, depth + 1, link, text))
+        if contact_goal and v.contacts:
+            kinds_ = sorted({k for k, _ in v.contacts})
+            return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
+                           answer="Contact by " + " or ".join(kinds_) + ": " + ", ".join(x for _, x in v.contacts[:3]),
+                           note="No form: the contact route is a link an agent can hand to the user, not complete itself.")
+    if kind == "find" and not expect and best_find[0] >= 0.75:
+        sc, v, depth = best_find
+        return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
+                       answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2),
+                       note="Likely answer: most of the task's words are on this page. Add expect: to check it.")
     reason = "Ran out of steps" if len(steps) >= max_steps else "No more links to follow"
+    if kind == "find" and not expect and best_find[1] is not None and best_find[0] > 0:
+        reason += f"; closest page {urlparse(best_find[1].url).path or '/'} covers {round(100 * best_find[0])}% of the task's words"
     if blockers:
         reason += f"; blocked: {blockers[0]}"
     return _result(task, "explorer", False, steps, blockers, notes, t0, reason=reason)
@@ -407,6 +502,10 @@ def site_checks(site: Site) -> list[dict]:
     """Static agent-readiness checks on the start page and robots.txt."""
     home = site.view(site.start)
     checks = []
+    ok = home.status is not None and home.status < 400
+    checks.append({"check": "Home page loads", "status": "pass" if ok else "fail",
+                   "detail": "" if ok else (home.blockers[0] if home.blockers else f"HTTP {home.status}")
+                   + ". Every agent task starts here, so nothing else on this page can be judged."})
     r = site.http.get(origin(site.start) + "/robots.txt")
     rp = RobotFileParser()
     rp.parse((r.text if r.ok else "").splitlines())
@@ -422,8 +521,13 @@ def site_checks(site: Site) -> list[dict]:
                    "status": "pass" if not unlabeled else "fail", "detail": "; ".join(unlabeled[:5])})
     checks.append({"check": "Links and buttons are real elements",
                    "status": "pass" if not home.notes else "warn", "detail": "; ".join(home.notes)})
-    checks.append({"check": "Main content readable without JavaScript",
-                   "status": "fail" if any("JavaScript" in b for b in home.blockers) else "pass", "detail": ""})
+    if ok:
+        checks.append({"check": "Main content readable without JavaScript",
+                       "status": "fail" if any("JavaScript" in b for b in home.blockers) else "pass", "detail": ""})
+    else:
+        for c in checks:
+            if c["check"].startswith(("Home page forms", "Links and buttons")):
+                c.update(status="manual", detail="Not checked: the home page didn't load.")
     return checks
 
 
