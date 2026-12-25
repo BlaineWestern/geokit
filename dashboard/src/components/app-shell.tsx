@@ -4,7 +4,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import {
   Bot, ChevronsLeft, ChevronsRight, ClipboardCheck, Download, FileCog, FileText, FlaskConical, LayoutDashboard,
-  Link2, ListChecks, MessageSquareText, Play, Radar, ScrollText, ShieldCheck, Target, TriangleAlert,
+  Link2, ListChecks, MessageSquareText, Play, Radar, ScrollText, Search, Share2, ShieldCheck, Target, TriangleAlert,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -28,17 +28,19 @@ const RESULTS: Item[] = [
   { href: "/results?tab=visibility", label: "Visibility", icon: Target, count: (s) => s?.runs_by_kind?.visibility, match: tabMatch("visibility") },
   { href: "/results?tab=answers", label: "Answers", icon: MessageSquareText, match: tabMatch("answers") },
   { href: "/results?tab=accuracy", label: "Accuracy", icon: ClipboardCheck, count: (s) => s?.runs_by_kind?.accuracy, match: tabMatch("accuracy") },
+  { href: "/results?tab=social", label: "Social previews", icon: Share2, count: (s) => s?.runs_by_kind?.social, match: tabMatch("social") },
   { href: "/results?tab=logs", label: "Logs", icon: Bot, count: (s) => s?.runs_by_kind?.logs, match: tabMatch("logs") },
 ];
 const AFTER: Item[] = [{ href: "/brands", label: "Brands & prompts", icon: FileCog }];
 const IMPROVE: Item[] = [
+  { href: "/search", label: "Search & rewrites", icon: Search },
   { href: "/experiments", label: "Experiments", icon: FlaskConical, count: (s) => s?.experiments || undefined },
   { href: "/checklist", label: "GEO checklist", icon: ListChecks },
   { href: "/reports", label: "Reports", icon: FileText },
 ];
 const TITLES: Record<string, string> = {
   "/": "Overview", "/run": "Run a scan", "/results": "Results", "/brands": "Brands & prompts",
-  "/experiments": "Experiments", "/checklist": "GEO checklist", "/reports": "Reports",
+  "/experiments": "Experiments", "/search": "Search & rewrites", "/checklist": "GEO checklist", "/reports": "Reports",
 };
 
 export function AppShell({ children }: { children: React.ReactNode }) {

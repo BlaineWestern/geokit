@@ -14,7 +14,10 @@ import { AiAccessView } from "@/components/views/ai-access";
 import { AuditView } from "@/components/views/audit";
 import { VisibilityView } from "@/components/views/visibility";
 import { AccuracyView, ContentView, EntityView, LogsView } from "@/components/views/other";
+import { SocialView } from "@/components/views/social";
 import { ChecklistView, CompareView, CwvView, GscView, PrTargetsView, RedirectsView, ReferralsView, RenderView } from "@/components/views/agency";
+import { BriefView, ImpactView, OpportunitiesView, PlanView, SearchConsoleView } from "@/components/views/search";
+import { BriefingView, CoverageView, MagpieView, PersonaContentView, PromptStrategyView } from "@/components/views/parity";
 import { api, KIND_LABEL, when, type RunSummary } from "@/lib/api";
 import { useFilters } from "@/lib/filters";
 import { useData } from "@/lib/use-data";
@@ -24,7 +27,10 @@ const VIEWS: Record<string, (p: { d: any }) => React.ReactNode> = {
   ai_access: AiAccessView, audit: AuditView, visibility: VisibilityView,
   accuracy: AccuracyView, entity: EntityView, content: ContentView, logs: LogsView,
   checklist: ChecklistView, gsc: GscView, pr_targets: PrTargetsView, compare: CompareView,
-  referrals: ReferralsView, cwv: CwvView, render: RenderView, redirects: RedirectsView,
+  referrals: ReferralsView, cwv: CwvView, render: RenderView, redirects: RedirectsView, social: SocialView,
+  search_console: SearchConsoleView, opportunities: OpportunitiesView, brief: BriefView, impact: ImpactView, rewrite_plan: PlanView,
+  magpie: MagpieView, prompt_strategy: PromptStrategyView, persona_content: PersonaContentView,
+  coverage: CoverageView, briefing: BriefingView,
 };
 
 // Modules are tabs inside Results (avoid report sprawl). Each module tab lists the scans of its kinds.
@@ -34,9 +40,13 @@ const TABS: { id: string; label: string; kinds?: string[] }[] = [
   { id: "visibility", label: "Visibility", kinds: ["visibility"] },
   { id: "ai_access", label: "AI access", kinds: ["ai_access"] },
   { id: "technical", label: "Technical", kinds: ["audit", "render", "cwv", "redirects"] },
+  { id: "social", label: "Social previews", kinds: ["social"] },
   { id: "accuracy", label: "Accuracy", kinds: ["accuracy", "entity"] },
+  { id: "agents", label: "AI agents", kinds: ["magpie"] },
+  { id: "content_plan", label: "Prompts & content", kinds: ["prompt_strategy", "persona_content"] },
   { id: "logs", label: "Logs & traffic", kinds: ["logs", "referrals"] },
-  { id: "more", label: "More", kinds: ["content", "gsc", "pr_targets", "compare", "checklist"] },
+  { id: "google", label: "Google", kinds: ["search_console", "opportunities", "brief", "impact", "rewrite_plan"] },
+  { id: "more", label: "More", kinds: ["briefing", "content", "gsc", "pr_targets", "coverage", "compare", "checklist"] },
 ];
 const tabForKind = (k: string) => TABS.find((t) => t.kinds?.includes(k))?.id ?? "more";
 
@@ -89,7 +99,7 @@ function ModuleTab({ kinds, runs }: { kinds: string[]; runs: RunSummary[] }) {
         </Empty>
       ) : run.error ? <Empty>{run.error}</Empty>
         : !run.data ? <Skeleton className="h-96 w-full" />
-        : View ? <View d={run.data} /> : <Empty>Unknown result type.</Empty>}
+        : View ? <View key={id} d={run.data} /> : <Empty>Unknown result type.</Empty>}
     </div>
   );
 }

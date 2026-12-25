@@ -15,14 +15,52 @@ from .http import Http
 from .page import parse
 
 
+SYSTEM_BROWSERS = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+]
+
+
+def browser_kw() -> dict:
+    """Launch options for Playwright: GEOKIT_CHROME if set, else Playwright's own Chromium if it's
+    installed, else a Chrome-family browser already on the machine."""
+    if os.environ.get("GEOKIT_CHROME"):
+        return {"executable_path": os.environ["GEOKIT_CHROME"]}
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            if os.path.exists(pw.chromium.executable_path):
+                return {}
+    except Exception:  # noqa: BLE001
+        pass
+    for b in SYSTEM_BROWSERS:
+        if os.path.exists(b):
+            return {"executable_path": b}
+    return {}
+
+
+def browser_available() -> bool:
+    kw = browser_kw()
+    if kw:
+        return os.path.exists(kw["executable_path"])
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            return os.path.exists(pw.chromium.executable_path)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def rendered_html(url: str, wait_ms: int = 2000) -> str:
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as e:
         raise RuntimeError("Install Playwright: pip install playwright && playwright install chromium") from e
     with sync_playwright() as pw:
-        kw = {"executable_path": os.environ["GEOKIT_CHROME"]} if os.environ.get("GEOKIT_CHROME") else {}
-        b = pw.chromium.launch(**kw)
+        b = pw.chromium.launch(**browser_kw())
         pg = b.new_page()
         pg.goto(url, wait_until="networkidle", timeout=60000)
         pg.wait_for_timeout(wait_ms)

@@ -39,6 +39,14 @@ AUDIT_INFO = {
     "sitemap_noindex": ("Noindex pages in the sitemap",
                         "The sitemap should only list pages you want indexed; mixed signals waste crawl.",
                         "Remove noindex pages from the sitemap, or remove the noindex."),
+    "sitemap_broken": ("Sitemap URLs that return errors",
+                       "The sitemap tells crawlers these pages matter, but they fail. Search and AI crawlers lose trust "
+                       "in the sitemap and drop the page.",
+                       "Fix the page, or remove it from the sitemap until it works."),
+    "host_variant": ("The same page at two addresses",
+                     "www and non-www (or with and without a trailing slash) both serve the page, which splits "
+                     "links and makes duplicate titles.",
+                     "Redirect one address to the other (301) and use one in canonicals and the sitemap."),
     "sitemap_blocked": ("Sitemap URLs blocked by robots.txt",
                         "Listing a URL and blocking it sends contradictory signals.",
                         "Unblock the URLs or drop them from the sitemap."),
@@ -119,15 +127,51 @@ CHECK_CRITICAL = {"AI search and user bots allowed in robots.txt", "CDN/firewall
                   "Content readable without JavaScript"}
 
 
+# Effort to fix: low = a setting, tag or line of config; medium = template or content work on
+# some pages; high = engineering (rendering, architecture) or work across many pages or other sites.
+EFFORT = {
+    "robots_missing": "low", "sitemap_missing": "low", "sitemap_blocked": "low", "sitemap_noindex": "low",
+    "sitemap_broken": "medium", "host_variant": "low",
+    "lang_missing": "low", "canonical_missing": "low", "canonical_bad_target": "low", "noindex": "low",
+    "jsonld_invalid": "low", "h1_multiple": "low", "h1_missing": "low", "desc_missing": "medium",
+    "title_missing": "low", "title_long": "medium", "title_short": "medium", "title_duplicate": "medium",
+    "desc_duplicate": "medium", "img_alt": "medium", "schema_incomplete": "medium", "hreflang_no_return": "medium",
+    "redirect_chain": "low", "internal_redirect": "medium", "broken": "medium", "orphan": "medium",
+    "few_inlinks": "medium", "no_link_path": "medium", "deep": "high", "thin": "high", "slow": "high",
+    "js_dependent": "high", "fetch_failed": "medium",
+}
+CHECK_EFFORT = {
+    "AI search and user bots allowed in robots.txt": "low", "llms.txt present": "low",
+    "WebSite schema on the home page": "low", "Organization schema with sameAs": "low",
+    "CDN/firewall does not block AI crawlers": "low", "sameAs profiles resolve": "low",
+    "Content readable without JavaScript": "high", "Rendered vs raw HTML parity": "high",
+    "Core Web Vitals pass (field data)": "high", "Wikidata item linked to the site": "medium",
+}
+IMPACT = {"critical": "high", "serious": "high", "warning": "medium", "notice": "low"}
+_E, _I = {"low": 1, "medium": 2, "high": 3}, {"high": 3, "medium": 2, "low": 1}
+
+
+def fix_order(issue: dict) -> float:
+    """Higher first: impact over effort, nudged by how many URLs it touches."""
+    import math
+    return round(_I[issue.get("impact", "medium")] / _E[issue.get("effort", "medium")]
+                 + 0.1 * math.log10(1 + issue.get("count", 1)), 3)
+
+
 def _slug(text: str) -> str:
     return hashlib.sha1(text.encode()).hexdigest()[:8]
 
 
 def _mk(module, code, title, priority, urls=(), detail="", why="", fix="", evidence=None, count=None):
     urls = sorted(set(u for u in urls if u))
-    return {"id": f"{module}:{code}", "module": module, "code": code, "title": title, "priority": priority,
-            "urls": urls[:500], "count": count if count is not None else max(len(urls), 1),
-            "detail": detail, "why": why, "fix": fix, "evidence": evidence or {}}
+    effort = EFFORT.get(code) or CHECK_EFFORT.get(title.split(": ", 1)[-1]) or \
+        ("low" if module in ("ai_access", "entity") else "high" if module == "accuracy" else "medium")
+    i = {"id": f"{module}:{code}", "module": module, "code": code, "title": title, "priority": priority,
+         "urls": urls[:500], "count": count if count is not None else max(len(urls), 1),
+         "detail": detail, "why": why, "fix": fix, "evidence": evidence or {},
+         "effort": effort, "impact": IMPACT.get(priority, "medium")}
+    i["fix_order"] = fix_order(i)
+    return i
 
 
 def from_audit(d: dict) -> list[dict]:
@@ -183,6 +227,32 @@ def from_redirects(d: dict) -> list[dict]:
                 "Fix each to a single 301 hop to the expected URL.", count=len(v)) for k, v in groups.items()]
 
 
+SOCIAL_WHY = {"og": "Without Open Graph tags each platform guesses the title, text and image, often badly or not at all.",
+              "image": "Links with a large image card get far more attention and clicks than text-only links.",
+              "access": "If a platform's crawler is blocked or challenged, the link shows no preview there.",
+              "text": "Cut-off or missing titles make shared links look broken and lower click-through.",
+              "icon": "Icons appear next to links in iMessage, Slack, browser tabs and Google results.",
+              "consistency": "Conflicting URLs or duplicate tags make platforms pick one at random or cache the wrong version."}
+
+
+def from_social(d: dict) -> list[dict]:
+    groups: dict[str, dict] = {}
+    for pg in d.get("social_pages", []):
+        if pg.get("error"):
+            groups.setdefault("fetch_failed", {"priority": "serious", "message": pg["error"], "fix": "Check the URL loads.",
+                                               "area": "access", "urls": []})["urls"].append(pg["url"])
+            continue
+        items = [c for c in pg["checks"]] + [{**c, "area": "access" if c["code"].endswith(("_blocked", "_robots")) else
+                                              "image" if "image" in c["code"] else "text"}
+                                             for pr in pg["previews"] for c in pr["problems"]]
+        for c in items:
+            g = groups.setdefault(c["code"], {**c, "urls": []})
+            g["urls"].append(pg["url"])
+    return [_mk("social", code, g["message"] if len(set(g["urls"])) == 1 else f"{g['message']} ({len(set(g['urls']))} pages)",
+                g["priority"], g["urls"], g["message"], SOCIAL_WHY.get(g.get("area"), ""), g["fix"],
+                {"area": g.get("area")}) for code, g in groups.items()]
+
+
 def from_run(d: dict, kind: str) -> list[dict]:
     from . import checklist
     if kind == "audit":
@@ -207,7 +277,107 @@ def from_run(d: dict, kind: str) -> list[dict]:
         return from_accuracy(d)
     if kind == "redirects":
         return from_redirects(d)
+    if kind == "social":
+        return from_social(d)
+    if kind == "opportunities":
+        return from_opportunities(d)
+    if kind == "search_console":
+        return from_search_console(d)
+    if kind == "brief":
+        return from_brief(d)
+    if kind == "magpie":
+        return from_magpie(d)
     return []
+
+
+def from_opportunities(d: dict) -> list[dict]:
+    out = []
+    st = d.get("striking") or []
+    if st:
+        top = st[:20]
+        gain = sum(p["potential_clicks"] for p in st)
+        out.append(_mk("search", "striking", "Pages close to the top of Google (positions 5-20)", "serious",
+                       [p["page"] for p in top], f"{len(st)} pages, about {gain} more clicks a period if their queries reach position 3. "
+                       "Biggest: " + "; ".join(f"{p['path']} for \"{p['primary_query']}\"" for p in top[:3]),
+                       "These pages already rank, so improving the copy moves them faster than new pages would.",
+                       "Run `geokit brief <url>` for each page and work through its fixes, biggest first.",
+                       {"pages": [{k: p.get(k) for k in ("page", "primary_query", "potential_clicks", "avg_position_in_band")} for p in top]},
+                       count=len(st)))
+    if d.get("snippet"):
+        sn = d["snippet"]
+        out.append(_mk("search", "snippet", "Top-5 rankings with a low click-through rate", "warning", [x["page"] for x in sn],
+                       f"About {sum(x['lost_clicks'] for x in sn)} clicks a period lost on {len(sn)} pages.",
+                       "Searchers see the page but pick another result, or the answer on the results page.",
+                       sn[0]["fix"], {"queries": [q["query"] for x in sn[:5] for q in x["queries"][:2]]}, count=len(sn)))
+    if d.get("cannibalisation"):
+        cn = d["cannibalisation"]
+        out.append(_mk("search", "cannibal", "Queries split across several of your pages", "warning",
+                       [p["page"] for c in cn[:20] for p in c["pages"]], "; ".join(f"\"{c['query']}\"" for c in cn[:5]),
+                       "Two pages competing for one query usually both rank lower than one strong page would.",
+                       "Pick one page per query, merge or re-angle the others, and link them to it.",
+                       {"queries": [c["query"] for c in cn[:20]]}, count=len(cn)))
+    if d.get("decay"):
+        dc = d["decay"]
+        out.append(_mk("search", "decay", "Pages losing Google clicks", "serious" if len(dc) > 3 else "warning",
+                       [x["page"] for x in dc], "; ".join(f"{x['path']} {x['change']:+.0%} ({x['cause']})" for x in dc[:4]),
+                       "Lost clicks compound: a page that slips keeps slipping as fresher pages overtake it.",
+                       "Refresh the copy and dates, check for a newer competing page or an AI Overview, and fix any technical change.",
+                       count=len(dc)))
+    return out
+
+
+def from_search_console(d: dict) -> list[dict]:
+    out = []
+    bad = [x for x in d.get("inspections") or [] if x.get("verdict") and x["verdict"] != "PASS"]
+    if bad:
+        out.append(_mk("search", "not_indexed", "High-traffic pages Google hasn't indexed", "critical", [x["url"] for x in bad],
+                       "; ".join(f"{x['url']}: {x.get('coverage')}" for x in bad[:5]),
+                       "A page that isn't indexed can't rank or be used by AI answers grounded on Google.",
+                       "Open each URL in Search Console's URL Inspection, fix the cause and request indexing."))
+    mm = [x for x in d.get("inspections") or [] if x.get("canonical_mismatch")]
+    if mm:
+        out.append(_mk("search", "canonical_mismatch", "Google chose a different canonical", "serious", [x["url"] for x in mm],
+                       "; ".join(f"{x['url']} -> {x['google_canonical']}" for x in mm[:5]),
+                       "Google is ranking another URL in place of the one you declared.",
+                       "Consolidate duplicates, point internal links and the canonical at one URL."))
+    sm = [x for x in d.get("sitemaps") or [] if x.get("errors")]
+    if sm:
+        out.append(_mk("search", "sitemap_errors", "Sitemap errors in Search Console", "warning", [x["path"] for x in sm],
+                       "; ".join(f"{x['path']}: {x['errors']} errors" for x in sm),
+                       "Sitemap errors slow discovery of new and changed pages.", "Fix the errors listed in Search Console > Sitemaps."))
+    return out
+
+
+def from_brief(d: dict) -> list[dict]:
+    sc = d.get("page_score") or {}
+    if not sc or not sc.get("fixes"):
+        return []
+    top = sc["fixes"][:5]
+    pr = "serious" if sc["score"] < 55 else "warning" if sc["score"] < 75 else "notice"
+    return [_mk("page", f"score:{_slug(d['url'])}", f"Page score {sc['score']}/100 for {d['url']}", pr, [d["url"]],
+                "; ".join(f"-{x['points']} {x['reason']}" for x in top),
+                "Each point lost is tied to a fix; the biggest ones first.", " ".join(x["fix"] for x in top[:3]),
+                {"fixes": sc["fixes"]})]
+
+
+def from_magpie(d: dict) -> list[dict]:
+    out = []
+    for c in d.get("site_checks", []):
+        if c["status"] in ("fail", "warn"):
+            out.append(_mk("agents", _slug(c["check"]), ("Not met: " if c["status"] == "fail" else "Partly met: ") + c["check"],
+                           "serious" if c["status"] == "fail" else "warning", [d.get("site")], detail=c.get("detail", ""),
+                           why="AI agents act for users: if they can't read or use the site, the user goes elsewhere.",
+                           fix=c.get("detail", "")))
+    for r in d.get("results", []):
+        if not r["success"]:
+            ua = r.get("user_agent", "browser")
+            out.append(_mk("agents", _slug(r["goal"] + ua), f"Agent couldn't: {r['goal']}" + (f" (as {ua})" if ua != "browser" else ""),
+                           "serious" if r.get("type") == "action" else "warning",
+                           [s["url"] for s in r.get("steps", []) if s.get("url")][-3:], detail=r.get("reason") or "",
+                           why="Assistants increasingly complete tasks for users. A task they can't finish is a lost lead.",
+                           fix="Fix what blocked the agent (see the reason and steps), then re-run the task.",
+                           evidence={"steps": r.get("steps", [])[:15]}))
+    return out
 
 
 def compare(current: list[dict], previous: list[dict] | None) -> list[dict]:

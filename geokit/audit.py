@@ -8,6 +8,7 @@ broken internal links and sitemap coverage.
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter, defaultdict, deque
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
@@ -66,9 +67,18 @@ def load_sitemap_urls(http: Http, start: str, robots_text: str, limit: int = 500
     return found, urls[:limit]
 
 
+def page_identity(url: str) -> str:
+    u = urlparse(url)
+    return f"{(u.hostname or '').lower().removeprefix('www.')}{u.path.rstrip('/') or '/'}" + (f"?{u.query}" if u.query else "")
+
+
 def crawl(start_url: str, max_pages: int = 200, http: Http | None = None, respect_robots: bool = True,
-          progress=None):
+          progress=None, workers: int = 4):
+    """Breadth-first crawl. Each wave of queued URLs is fetched by `workers` threads, then the
+    results are processed in queue order, so the crawl (and its click depths) are the same
+    whatever the number of workers. Politeness comes from Http's shared `delay`."""
     http = http or Http()
+    workers = max(1, int(workers or 1))
     start_url = normalise(start_url)
     robots_url = origin(start_url) + "/robots.txt"
     rf = http.get(robots_url)
@@ -80,37 +90,61 @@ def crawl(start_url: str, max_pages: int = 200, http: Http | None = None, respec
 
     pages, inlinks = {}, defaultdict(set)
     queue, queued = deque([start_url]), {start_url}
+    finals = {}   # page identity (host without www, path without trailing slash) -> first URL that reached it
     # Follow internal links first so the crawl reflects site structure; sitemap URLs fill any
     # remaining budget, which is how orphan pages get found.
     sitemap_queue = deque(u for u in sitemap_urls if same_site(u, start_url) and u != start_url)
 
-    while (queue or sitemap_queue) and len(pages) < max_pages:
-        if queue:
-            url = queue.popleft()
-        else:
-            url = sitemap_queue.popleft()
-            if url in pages:
-                continue
-            queued.add(url)
-        if respect_robots and robots_text and not rp.can_fetch("*", url):
-            pages[url] = {"url": url, "status": None, "blocked_by_robots": True}
-            continue
+    def fetch(url):
         f = http.get(url)
-        rec = {"url": url, "final_url": f.final_url, "status": f.status, "error": f.error,
-               "elapsed_ms": f.elapsed_ms, "redirects": f.redirects,
-               "x_robots_tag": f.headers.get("x-robots-tag"), "content_type": f.headers.get("content-type")}
-        if f.ok and f.is_html and f.text:
-            sig = parse(f.final_url, f.text)
-            rec["signals"] = sig.to_dict()
-            rec["_jsonld"] = sig.jsonld
-            for link in sig.internal_links:
-                inlinks[link].add(url)
-                if link not in queued and not SKIP_EXT.search(link) and len(queued) < max_pages * 5:
-                    queued.add(link)
-                    queue.append(link)
-        pages[url] = rec
-        if progress:
-            progress(len(pages), url, f.status)
+        sig = parse(f.final_url, f.text) if (f.ok and f.is_html and f.text) else None
+        return f, sig
+
+    pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
+    try:
+        while (queue or sitemap_queue) and len(pages) < max_pages:
+            batch = []
+            room = max_pages - len(pages)
+            while (queue or sitemap_queue) and len(batch) < min(room, workers * 4):
+                if queue:
+                    url = queue.popleft()
+                elif batch:
+                    break      # links found by this wave come before any sitemap-only page
+                else:
+                    url = sitemap_queue.popleft()
+                    if url in pages or url in batch:
+                        continue
+                    queued.add(url)
+                if respect_robots and robots_text and not rp.can_fetch("*", url):
+                    pages[url] = {"url": url, "status": None, "blocked_by_robots": True}
+                    room -= 1
+                    continue
+                batch.append(url)
+            results = list(pool.map(fetch, batch)) if pool else [fetch(u) for u in batch]
+            for url, (f, sig) in zip(batch, results):
+                rec = {"url": url, "final_url": f.final_url, "status": f.status, "error": f.error,
+                       "elapsed_ms": f.elapsed_ms, "redirects": f.redirects,
+                       "x_robots_tag": f.headers.get("x-robots-tag"), "content_type": f.headers.get("content-type")}
+                key = page_identity(f.final_url or url)
+                if f.status and f.status < 400 and key in finals and finals[key] != url:
+                    rec["duplicate_of"] = finals[key]    # www/non-www or slash variant of a page already crawled
+                    sig = None
+                elif f.status and f.status < 400:
+                    finals.setdefault(key, url)
+                if sig is not None:
+                    rec["signals"] = sig.to_dict()
+                    rec["_jsonld"] = sig.jsonld
+                    for link in sig.internal_links:
+                        inlinks[link].add(url)
+                        if link not in queued and not SKIP_EXT.search(link) and len(queued) < max_pages * 5:
+                            queued.add(link)
+                            queue.append(link)
+                pages[url] = rec
+                if progress:
+                    progress(len(pages), url, f.status)
+    finally:
+        if pool:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     return {
         "start_url": start_url,
@@ -150,6 +184,13 @@ def analyse(crawl_result: dict) -> dict:
         if st >= 400:
             src = inlinks.get(url, [])[:3]
             issues.append(issue("error", "broken", f"HTTP {st}. Linked from: {', '.join(src) or 'sitemap'}", url))
+            if url in crawl_result["sitemap_urls"]:
+                issues.append(issue("error", "sitemap_broken", f"URL is in the sitemap but returns HTTP {st}.", url))
+            continue
+        if p.get("duplicate_of"):
+            if not p.get("redirects"):
+                issues.append(issue("warning", "host_variant",
+                                    f"Same page as {p['duplicate_of']} at another address, without a redirect.", url))
             continue
         if len(p.get("redirects") or []) > 1:
             issues.append(issue("warning", "redirect_chain", f"{len(p['redirects'])} redirects before {p['final_url']}", url))
@@ -264,7 +305,8 @@ def analyse(crawl_result: dict) -> dict:
 
     crawled_ok = {u for u, p in pages.items() if p.get("status") == 200}
     sm = set(crawl_result["sitemap_urls"])
-    orphan = [u for u in sm if u in crawled_ok and u not in inlinks and normalise(u) != normalise(crawl_result["start_url"])]
+    orphan = [u for u in sm if u in crawled_ok and u not in inlinks and normalise(u) != normalise(crawl_result["start_url"])
+              and (urlparse(u).path or "/") != "/"]
     for u in orphan[:50]:
         issues.append(issue("notice", "orphan", "In the sitemap but no internal links found to it in the crawl.", u))
 
@@ -301,9 +343,9 @@ def analyse(crawl_result: dict) -> dict:
     }
 
 
-def run(url: str, max_pages: int = 200, delay: float = 0.0, progress=None) -> dict:
+def run(url: str, max_pages: int = 200, delay: float = 0.0, progress=None, workers: int = 4) -> dict:
     http = Http(delay=delay)
-    cr = crawl(url, max_pages=max_pages, http=http, progress=progress)
+    cr = crawl(url, max_pages=max_pages, http=http, progress=progress, workers=workers)
     result = analyse(cr)
     result["start_url"] = cr["start_url"]
     return result

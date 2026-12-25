@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import random
 import sys
 import uuid
@@ -82,7 +83,10 @@ def answer(rng, engine, prompt, week):
     results = {q: [{"url": u} for u in rng.sample(sum(SOURCES.values(), []), 4)] for q in queries}
     return {"model": MODEL[engine], "text": "\n".join(lines),
             "citations": [{"url": u, "title": u.split("/")[2]} for u in dict.fromkeys(cites)],
-            "queries": queries, "results": results}
+            "queries": queries, "results": results,
+            "usage": {"input_tokens": rng.randint(6000, 20000), "output_tokens": rng.randint(500, 1500),
+                      "searches": len(queries),
+                      **({"cost_usd": round(rng.uniform(0.006, 0.012), 4)} if engine == "perplexity" else {})}}
 
 
 def save_run(runs_dir: Path, kind: str, result: dict, when: dt.datetime) -> str:
@@ -107,6 +111,13 @@ def main(data_dir: str, site: str | None = None):
     cfg = {"brand": BRAND, "competitors": COMPETITORS, "facts": facts, "runs_per_prompt": 1, "personas": personas,
            "prompts": [{"text": t, "tags": tags, **({"personas": [x["name"] for x in personas]} if i < 3 else {})}
                        for i, (t, tags) in enumerate(PROMPTS)],
+           "agent_tasks": [{"goal": "Find the price of a GEO audit", "expect": ["£"]},
+                           {"goal": "Book a discovery call", "type": "action"},
+                           {"goal": "Request a quote for my company", "type": "action"},
+                           {"goal": "Find which services Acme offers"}],
+           # Demo prices only: put each vendor's current list prices here for real runs.
+           "pricing": {"openai": {"input_per_mtok": 2.0, "output_per_mtok": 10.0, "per_search": 0.01},
+                       "gemini": {"input_per_mtok": 1.5, "output_per_mtok": 10.0, "per_grounded_request": 0.035}},
            "engines": {e: {"type": "replay", "path": str(tmp / f"{e}.json"), "location": {"country": "GB"}} for e in BASE}}
     import yaml
     (cfg_dir / "demo-acme.yaml").write_text("# DEMO config: replay engines with synthetic answers.\n"
@@ -164,6 +175,18 @@ def main(data_dir: str, site: str | None = None):
         save_run(runs_dir, "content", content.run(site + "/services", "technical seo agency"), now - dt.timedelta(hours=3))
         save_run(runs_dir, "checklist", checklist.run(site + "/", "Acme Search", max_pages=20, delay=0),
                  now - dt.timedelta(hours=3))
+        from geokit import persona_content, prompts as pmod
+        pages = persona_content.fetch_pages(site + "/", max_pages=20)
+        save_run(runs_dir, "prompt_strategy", pmod.build(cfg, pages, None, "light", location="Brighton"),
+                 now - dt.timedelta(hours=3))
+        save_run(runs_dir, "persona_content", persona_content.build(cfg, pages), now - dt.timedelta(hours=3))
+    agent_site = os.environ.get("GEOKIT_DEMO_AGENT_SITE")
+    if agent_site:
+        from geokit import magpie
+        save_run(runs_dir, "magpie", magpie.run(agent_site, cfg["agent_tasks"], user_agents=["browser", "ChatGPT-User", "Claude-User"]),
+                 now - dt.timedelta(hours=2))
+    from geokit import briefing
+    save_run(runs_dir, "briefing", briefing.run(str(data)), now)
     sample_log = ROOT / "tests" / "access.log"
     if sample_log.exists():
         from geokit import logs

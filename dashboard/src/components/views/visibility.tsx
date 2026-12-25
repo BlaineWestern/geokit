@@ -31,6 +31,7 @@ export function VisibilityView({ d }: { d: any }) {
         <Stat label="Share of voice" value={pct(brand?.share_of_voice)} hint="Your mentions out of all brand mentions" />
         <Stat label="Average position" value={brand?.avg_position ?? "–"} hint="Order named in the answer" />
       </div>
+      {d.cost?.[eng] && <CostLine c={d.cost[eng]} />}
       <div className="grid gap-6 lg:grid-cols-5">
         <div className="lg:col-span-3">
           <Section title="Brand vs competitors">
@@ -140,4 +141,18 @@ export function VisibilityView({ d }: { d: any }) {
       </Section>
     </div>
   );
+}
+
+function CostLine({ c }: { c: any }) {
+  const usd = (v: number) => "$" + (v < 1 ? v.toFixed(3) : v.toFixed(2));
+  const parts = [
+    "Cost " + (c.unpriced && c.unpriced === c.answers ? "not priced" : usd(c.cost_usd)),
+    c.answers + " answers",
+    (c.input_tokens + c.output_tokens).toLocaleString() + " tokens",
+    c.searches + " searches",
+  ];
+  if (c.retries) parts.push(c.retries + " retries");
+  if (c.errors) parts.push(c.errors + " failed");
+  if (c.unpriced && c.unpriced < c.answers) parts.push(c.unpriced + " answers unpriced (add prices under pricing: in the config)");
+  return <p className="text-muted-foreground -mt-2 text-sm">{parts.join(" · ")}</p>;
 }

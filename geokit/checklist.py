@@ -42,9 +42,14 @@ def build(audit=None, access=None, entity=None, content=None, cwv=None, render=N
                            "Allowlist verified AI crawler IP ranges at the CDN or WAF." if bad else ""))
         raw = access.get("raw_html", {})
         js = raw.get("noscript_shell") or raw.get("word_count", 0) < 80
-        items.append(_item(T, "Content readable without JavaScript", "fail" if js else "pass",
-                           f"{raw.get('word_count', 0)} words in raw HTML",
-                           "Server-render or pre-render main content." if js else ""))
+        if (raw.get("status") or 200) >= 400:
+            items.append(_item(T, "Content readable without JavaScript", "manual",
+                               f"Not checked: the home page returns HTTP {raw['status']}",
+                               "Fix the home page error, then rerun."))
+        else:
+            items.append(_item(T, "Content readable without JavaScript", "fail" if js else "pass",
+                               f"{raw.get('word_count', 0)} words in raw HTML",
+                               "Server-render or pre-render main content." if js else ""))
         lt = access.get("llms_txt", {}).get("llms.txt", {})
         items.append(_item(T, "llms.txt present", "warn" if lt.get("stub") else "pass" if lt.get("present") else "warn",
                            f"{lt.get('bytes')} bytes, {lt.get('links')} links" if lt.get("present") else "",
@@ -63,9 +68,11 @@ def build(audit=None, access=None, entity=None, content=None, cwv=None, render=N
         s = audit["summary"]
         items.append(_item(T, "Crawl health score", "pass" if s["health_score"] >= 80 else
                            "warn" if s["health_score"] >= 50 else "fail", f"{s['health_score']}/100 across {s['html_pages']} pages"))
+        codes = dict(codes)
+        codes["sitemap_noindex"] = codes.get("sitemap_noindex", 0) + codes.get("sitemap_broken", 0)
         for code, label, sev in [("broken", "No broken internal URLs", "fail"),
                                  ("redirect_chain", "No redirect chains", "warn"),
-                                 ("sitemap_noindex", "Sitemap holds only indexable URLs", "fail"),
+                                 ("sitemap_noindex", "Sitemap holds only live, indexable URLs", "fail"),
                                  ("canonical_bad_target", "Canonicals point at live pages", "fail"),
                                  ("hreflang_no_return", "hreflang has return links", "warn"),
                                  ("deep", "Key pages within 4 clicks of home", "warn"),
