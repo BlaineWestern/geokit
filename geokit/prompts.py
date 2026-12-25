@@ -66,9 +66,12 @@ def _clean_topic(t: str, brand_names: list[str]) -> str | None:
     return t
 
 
-def site_signals(pages: list[dict], brand_names: list[str]) -> tuple[list[tuple[str, int]], list[str]]:
-    """Topics (with how many pages mention them) and question headings, from crawled pages' signals."""
-    topics, questions = Counter(), []
+def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool = False):
+    """Topics (with how many pages mention them) and question headings, from crawled pages' signals.
+    Topics are ranked by where they come from: a service page's title or H1 says what the business sells;
+    a home-page H2 is often a slogan ("Start a conversation", "Incredible together"), so it ranks last and
+    isn't used as an autocomplete seed (strength < 1)."""
+    topics, questions, strength = Counter(), [], Counter()
     for p in pages:
         sig = p.get("signals") or {}
         url = p.get("final_url") or p.get("url") or ""
@@ -80,9 +83,12 @@ def site_signals(pages: list[dict], brand_names: list[str]) -> tuple[list[tuple[
             questions += [h.strip() for h in [*parts, *h2] if h and h.strip().endswith("?") and 3 <= len(h.split()) <= 16]
             continue
         # Service pages and the home page say what the business sells; elsewhere only titles and H1s count.
-        cands = parts + list(sig.get("h1") or []) + (h2 if path in ("", "/") or SERVICE_PATH.search(path) else [])
+        service = bool(SERVICE_PATH.search(path))
+        home = path in ("", "/")
+        weighted = [(c, 3 if service else 0.5 if home else 1) for c in parts + list(sig.get("h1") or [])]
+        weighted += [(c, 2 if service else 0.3) for c in (h2 if home or service else [])]
         seen = set()
-        for c in cands:
+        for c, wt in weighted:
             if c and c.strip().endswith("?") and 3 <= len(c.split()) <= 16:
                 questions.append(c.strip())
                 continue
@@ -90,9 +96,13 @@ def site_signals(pages: list[dict], brand_names: list[str]) -> tuple[list[tuple[
             if t and t not in seen:
                 seen.add(t)
                 topics[t] += 1
+                strength[t] = max(strength[t], wt)
     if len(pages) >= 5:                       # on most pages = site template ("Related work" under every case study)
         topics = Counter({t: k for t, k in topics.items() if k <= max(2, 0.4 * len(pages))})
-    return topics.most_common(40), list(dict.fromkeys(questions))
+    ranked = sorted(topics.items(), key=lambda kv: (-strength[kv[0]], -kv[1], kv[0]))[:40]
+    if with_strength:
+        return ranked, list(dict.fromkeys(questions)), dict(strength)
+    return ranked, list(dict.fromkeys(questions))
 
 
 def on_topic(suggestion: str, seed: str) -> bool:
@@ -198,11 +208,13 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
     location = location or cfg.get("location")
     existing = {p["text"].lower() if isinstance(p, dict) else str(p).lower() for p in cfg.get("prompts", [])}
 
-    topics, questions = site_signals(pages or [], names)
-    # Topics you set in the config come first; then the site's; then tags on existing prompts.
+    topics, questions, strength = site_signals(pages or [], names, with_strength=True)
+    # Topics you set in the config are the topics: the site then only adds its question headings.
+    # Without them, the site's topics are used, then tags on existing prompts.
     cfg_topics = [str(t).lower() for t in cfg.get("topics") or []]
     if cfg_topics:
-        topics = [(t, 5) for t in cfg_topics] + [(t, k) for t, k in topics if t not in cfg_topics]
+        topics = [(t, 5) for t in cfg_topics]
+        strength = {t: 3 for t in cfg_topics}
     topic_names = [t for t, _ in topics] or list(dict.fromkeys(
         t for p in cfg.get("prompts", []) for t in (p.get("tags", []) if isinstance(p, dict) else [])))
     cands: dict[str, dict] = {}
@@ -234,7 +246,8 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
             add(p.get("text") if isinstance(p, dict) else p, "search_console")
     if use_autocomplete:
         fetch = suggest or (lambda s: autocomplete(s, http))
-        for t in topic_names[:8]:
+        seeds = [t for t in topic_names if strength.get(t, 1) >= 1][:8]
+        for t in seeds:
             for s in [x for x in fetch(t) if on_topic(x, t)][:8]:
                 add(s, "autocomplete", t, weight=0.3)
             for s in [x for x in fetch(f"best {t}") if on_topic(x, t)][:5]:

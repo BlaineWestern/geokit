@@ -385,3 +385,26 @@ def test_topics_from_service_pages_not_blog_headings():
     assert "how much do accessible websites for charities cost" in texts
     assert not any("what is accessible websites" in t for t in texts)
     assert "how do I choose an accessibility audit provider" in [t for t, _ in pm.templates("accessibility audit", "A", [], None)]
+
+
+def test_who_runs_needs_a_role_and_word_passes_are_likely():
+    pages = {"/": "<html><head><title>Studio</title></head><body><h1>Our team</h1><p>A small team building websites."
+                  ' <a href="mailto:hello@studio.test">hello</a></p><a href="/work">Work</a></body></html>',
+             "/work": "<html><head><title>Work</title></head><body><h1>Projects</h1><p>Forest planner.</p></body></html>"}
+    srv, url = _serve(pages)
+    try:
+        res = magpie.run(url, [{"goal": "Find who runs the studio"}, {"goal": "Find a case study or past project"},
+                               {"goal": "Contact the studio", "type": "action"}])
+    finally:
+        srv.shutdown()
+    r = {x["goal"]: x for x in res["results"]}
+    assert not r["Find who runs the studio"]["success"]          # "team" alone names nobody
+    case = r["Find a case study or past project"]
+    assert case["success"] and not case["verified"] and case["answer_url"].endswith("/work")
+    assert r["Contact the studio"]["verified"]
+    assert res["summary"]["succeeded"] == 1 and res["summary"]["likely"] == 1
+
+
+def test_root_url_with_and_without_slash_is_one_address():
+    from geokit.http import normalise
+    assert normalise("https://www.example.com") == normalise("https://www.example.com/") == "https://www.example.com/"

@@ -93,6 +93,8 @@ def normalise(url: str, base: str | None = None) -> str:
     if base:
         url = urljoin(base, url)
     url, _ = urldefrag(url)
+    if url.startswith(("http://", "https://")) and "/" not in url.split("://", 1)[1]:
+        url += "/"                     # https://example.com and https://example.com/ are one address
     return url
 
 

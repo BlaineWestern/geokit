@@ -497,9 +497,11 @@ def main(argv=None):
         res = magpie.run(site, tasks, args.agent, [u.strip() for u in args.user_agents.split(",")], args.max_steps,
                          progress=lambda ua, g, ok: _prog(ua, g[:60], None if ok else "failed"))
         s = res["summary"]
-        print(f"Agents completed {s['succeeded']}/{s['tasks']} tasks ({s['score']}%)")
+        print(f"Agents completed {s['succeeded']}/{s['tasks']} tasks ({s['score']}%), "
+              f"{s.get('likely', 0)} more likely (judged on matching words: check by hand)")
         for r_ in res["results"]:
-            print(f"{'ok  ' if r_['success'] else 'FAIL'} [{r_['user_agent']}] {r_['goal']}"
+            tag = "ok  " if r_.get("verified") else "LIKELY" if r_["success"] else "FAIL"
+            print(f"{tag} [{r_['user_agent']}] {r_['goal']}" + (f" -> {r_.get('answer_url')}" if r_["success"] else "")
                   + ("" if r_["success"] else f" — {r_.get('reason')}"))
         _write(res, args.out, "geokit-out/agents.json")
     elif args.cmd == "prompts":

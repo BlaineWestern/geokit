@@ -109,7 +109,7 @@ Each item matches a Propellernet GEO service or Lab tool.
 | `geokit coverage urls.csv brand.yaml [--visibility runs...]` | CoverageBook | Live check of each coverage URL: brand mentioned, link followed/nofollow/sponsored/none, date, and whether AI answers cite that publication. |
 | `geokit briefing --data-dir geokit-data` | The Invisible Concierge | What changed since the last scans, in plain sentences: visibility, competitors, sources, model changes, cost, issues fixed and new, agent scores. Schedule it daily. |
 
-Set `topics:` in a brand config (what you sell, in customers' words) to steer the prompt builder; without it, topics come from page titles and headings, skipping navigation headings. Agent find tasks without `expect:` pass when a page's title, headings and text cover the task; add `expect:` to check the answer itself.
+Set `topics:` in a brand config (what you sell, in customers' words) to steer the prompt builder; without it, topics come from page titles and headings, skipping navigation headings. Agent find tasks without `expect:` can only pass as "likely" (the page's title, headings and text cover the task) and are not counted in the score; add `expect:` to confirm the answer. If `topics:` is set, only those topics are used.
 
 Every issue now carries `effort` (low, medium, high) and `impact`; Fix first is ranked by impact for the effort (the AI Readiness Audit's ranked fixes). Add `agent_tasks:` to a brand config to run agent tests from the dashboard.
 

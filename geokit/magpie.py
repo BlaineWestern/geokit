@@ -231,17 +231,26 @@ def found(expect: list[str], text: str) -> bool:
 
 
 GOAL_STOP = set("find out see look show tell me us about details information info any some does offer offers "
-                "provide provides list".split())
+                "provide provides list past previous recent example examples".split())
+PHRASES = {"case studies": "casestudy", "case study": "casestudy"}
+
+
+def _phrases(goal: str) -> str:
+    g = goal.lower()
+    for k, v in PHRASES.items():
+        g = g.replace(k, v)
+    return g
 SYNONYMS = {
     "price": {"price", "prices", "pricing", "cost", "costs", "fee", "fees", "£", "$", "€", "budget"},
     "cost": {"price", "prices", "pricing", "cost", "costs", "fee", "fees", "£", "$", "€", "budget"},
     "contact": {"contact", "email", "phone", "call", "enquiry", "enquiries", "touch", "hello"},
     "services": {"services", "service", "what we do", "offer", "expertise", "capabilities"},
     "case": {"case", "study", "studies", "work", "projects", "project", "portfolio", "clients"},
-    "who": {"team", "founder", "founders", "about", "people", "director", "studio"},
-    "runs": {"team", "founder", "founders", "director", "lead", "led"},
+    "who": {"founder", "founders", "founded", "director", "owner", "people", "team", "about"},
+    "runs": {"founder", "founders", "founded", "director", "owner", "led", "runs", "run", "team", "about"},
     "owns": {"founder", "owner", "director", "team"},
     "project": {"project", "projects", "work", "portfolio", "case study", "case studies"},
+    "casestudy": {"case study", "case studies", "work", "projects", "project", "portfolio", "clients"},
 }
 
 
@@ -249,6 +258,9 @@ def _expand(w: str) -> set[str]:
     return SYNONYMS.get(w, set()) | {w, w.rstrip("s"), w + "s"}
 
 
+PERSON_GOAL = {"runs", "owns", "owner", "founded", "founder", "leads", "manages", "director", "ceo"}
+ROLE = re.compile(r"\b(founder|co-founder|founded by|director|owner|ceo|chief executive|managing partner|principal|"
+                  r"head of studio|run by|led by)\b", re.I)
 PRICE_WORDS = {"price", "prices", "pricing", "cost", "costs", "fee", "fees", "charge", "charges", "rate", "rates"}
 AMOUNT = re.compile(r"[£$€]\s?\d|\b\d[\d,.]*\s?(gbp|usd|eur|pounds|k\b)|\bper (hour|day|month|year)\b", re.I)
 
@@ -279,10 +291,12 @@ def answer_score(goal: str, v: View, ignore: set[str] = frozenset()) -> float:
 
 
 def _answer_score(goal: str, v: View, ignore: set[str] = frozenset()) -> float:
-    terms = [w for w in words(goal) if w not in GOAL_STOP and w not in ignore]
+    terms = [w for w in words(_phrases(goal)) if w not in GOAL_STOP and w not in ignore]
     if not terms or not v.text or (v.status or 0) >= 400:
         return 0.0
     if set(terms) & PRICE_WORDS and not AMOUNT.search(v.text):
+        return 0.0
+    if set(terms) & PERSON_GOAL and not ROLE.search(v.text):
         return 0.0
     head = (v.title + " " + " ".join(v.headings) + " " + v.url.replace("-", " ").replace("/", " ")).lower()
     body = v.text.lower()
@@ -294,6 +308,25 @@ def _answer_score(goal: str, v: View, ignore: set[str] = frozenset()) -> float:
         elif any(has_word(body, x) for x in syn):
             got += 0.5
     return got / len(terms)
+
+
+def _section(url: str) -> str:
+    parts = [x for x in urlparse(url).path.split("/") if x]
+    return parts[0].lower() if parts else ""
+
+
+def link_score(goal_words: set[str], link_words: set[str], link: str, visited_sections: set[str]) -> float:
+    """How promising a link is for the goal: goal words (or synonyms) in its text or path, plus a small
+    bonus for a section of the site not yet looked at, so a search doesn't read every page of one section."""
+    sc = 0.0
+    for w in goal_words - GOAL_STOP:
+        if w in link_words:
+            sc += 1
+        elif _expand(w) & link_words:
+            sc += 0.7
+    if _section(link) not in visited_sections:
+        sc += 0.2
+    return sc
 
 
 def form_fit(form: Form, goal: str) -> float:
@@ -318,7 +351,7 @@ def check_fill(form: Form, values: dict) -> dict:
 
 def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
     goal, kind, expect = task["goal"], task.get("type", "find"), task.get("expect") or []
-    g = words(goal)
+    g = words(_phrases(goal))
     start = normalise(task.get("start") or site.start, site.start)
     frontier = [(0.0, 0, start, None)]   # (-score, depth, url, via link text)
     seen, steps, blockers, notes = set(), [], [], []
@@ -326,6 +359,7 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
     contact_goal = kind == "action" and bool(words(goal) & SYNONYMS["contact"]) or bool(words(goal) & {"email", "phone"})
     best_find = (0.0, None, 0)
     sitemap_added = False
+    visited_sections: set[str] = set()
     t0 = time.monotonic()
     while frontier and len(steps) < max_steps:
         frontier.sort(key=lambda x: (x[0], x[1]))
@@ -334,6 +368,7 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
             continue
         seen.add(page_key(url))
         v = site.view(url)
+        visited_sections.add(_section(v.url))
         if page_key(v.url) != page_key(url):       # redirected to a page already read
             if page_key(v.url) in seen:
                 continue
@@ -348,7 +383,7 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
             sc = answer_score(goal, v, brand)
             if sc >= 0.99:
                 return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
-                               answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2),
+                               answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2), verified=False,
                                note="No expected answer set: judged by the page's title, headings and text. "
                                     "Add expect: to check the answer itself.")
             if sc > best_find[0]:
@@ -365,16 +400,17 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
         for text, link in v.links:
             if link not in seen:
                 lw = words(text) | words(urlparse(link).path.replace("-", " ").replace("/", " "))
-                score = len(g & lw) + (0.5 if any(x in lw for x in ("contact", "book", "pricing", "prices")) and kind == "action" else 0)
+                score = link_score(g, lw, link, visited_sections)
+                score += 0.5 if any(x in lw for x in ("contact", "book", "pricing", "prices")) and kind == "action" else 0
                 frontier.append((-score, depth + 1, link, text))
         # Nothing linked from here matches the task: look at the sitemap's URLs, as an agent reading
         # sitemap.xml or llms.txt would.
-        if not sitemap_added and (not frontier or max(-f[0] for f in frontier) == 0):
+        if not sitemap_added and (not frontier or max(-f[0] for f in frontier) < 0.7):
             sitemap_added = True
             for link in site.map_urls():
                 if page_key(link) not in seen:
                     lw = words(urlparse(link).path.replace("-", " ").replace("/", " "))
-                    sc_ = len(g & lw)
+                    sc_ = link_score(g, lw, link, visited_sections)
                     if sc_:
                         frontier.append((-sc_, depth + 1, link, "sitemap"))
         if contact_goal and v.contacts:
@@ -385,7 +421,7 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
     if kind == "find" and not expect and best_find[0] >= 0.75:
         sc, v, depth = best_find
         return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
-                       answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2),
+                       answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2), verified=False,
                        note="Likely answer: most of the task's words are on this page. Add expect: to check it.")
     reason = "Ran out of steps" if len(steps) >= max_steps else "No more links to follow"
     if kind == "find" and not expect and best_find[1] is not None and best_find[0] > 0:
@@ -417,8 +453,9 @@ def _snippet(text: str, needle: str, width: int = 140) -> str:
     return text[max(0, i - width // 2): i + width // 2].strip()
 
 
-def _result(task, agent, ok, steps, blockers, notes, t0, reason=None, **extra):
+def _result(task, agent, ok, steps, blockers, notes, t0, reason=None, verified=True, **extra):
     return {"goal": task["goal"], "type": task.get("type", "find"), "agent": agent, "success": bool(ok),
+            "verified": bool(ok) and verified,
             "steps": steps, "pages": len([s for s in steps if s["action"] == "open"]),
             "seconds": round(time.monotonic() - t0, 1), "blockers": blockers, "notes": notes,
             "reason": None if ok else reason, **extra}
@@ -550,7 +587,7 @@ def claude_agent(site: Site, task: dict, max_steps: int = 15, model: str | None 
         fills = [s for s in steps if s["action"] == "fill_form"]
         ok = bool(fills) and fills[-1]["result"]["ok"] and final["success"]
     clicks = len([s for s in steps if s["action"] == "open"]) - 1
-    return _result(task, "claude", ok, steps, blockers, notes, t0,
+    return _result(task, "claude", ok, steps, blockers, notes, t0, verified=kind != "find" or bool(expect),
                    reason=None if ok else final["answer"][:400], answer=final["answer"][:1000],
                    answer_url=final.get("evidence_url"), clicks=max(clicks, 0), usage=usage)
 
@@ -618,14 +655,18 @@ def run(site_url: str, tasks: list[dict], agent: str = "explorer", user_agents: 
             results.append(r)
             if progress:
                 progress(ua, t["goal"], r["success"])
-    done = sum(r["success"] for r in results)
+    # The score counts confirmed passes: an expected answer found, a form that would submit, a contact
+    # link. Passes judged only on matching words are "likely" and listed separately for a person to check.
+    done = sum(r["verified"] for r in results)
+    likely = sum(r["success"] and not r["verified"] for r in results)
     by_ua = {}
     for ua in user_agents:
         rs = [r for r in results if r["user_agent"] == ua]
-        by_ua[ua] = {"tasks": len(rs), "succeeded": sum(r["success"] for r in rs)}
+        by_ua[ua] = {"tasks": len(rs), "succeeded": sum(r["verified"] for r in rs),
+                     "likely": sum(r["success"] and not r["verified"] for r in rs)}
     return {"site": normalise(site_url), "agent": agent, "user_agents": user_agents,
             "ran_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "summary": {"tasks": len(results), "succeeded": done,
+            "summary": {"tasks": len(results), "succeeded": done, "likely": likely,
                         "score": round(100 * done / len(results)) if results else None,
                         "by_user_agent": by_ua,
                         "avg_pages": round(sum(r["pages"] for r in results) / len(results), 1) if results else None},

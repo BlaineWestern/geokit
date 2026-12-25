@@ -18,7 +18,7 @@ export function MagpieView({ d }: { d: any }) {
   return (
     <div className="flex flex-col gap-6">
       <div className="grid gap-4 sm:grid-cols-4">
-        <Stat label="Agent task score" value={s.score ?? "–"} hint={`${s.succeeded} of ${s.tasks} task runs completed`} tone={scoreTone(s.score, 80, 50)} />
+        <Stat label="Agent task score" value={s.score ?? "–"} hint={`${s.succeeded} of ${s.tasks} confirmed${s.likely ? `, ${s.likely} likely (check by hand)` : ""}`} tone={scoreTone(s.score, 80, 50)} />
         <Stat label="Agent" value={d.agent === "claude" ? "Claude" : "Explorer"} hint={d.agent === "claude" ? "Claude browsing with tools, answers checked" : "Free link-following agent, no AI"} />
         <Stat label="Pages per task" value={s.avg_pages ?? "–"} hint="Fewer pages = easier to find" />
         <Stat label="Site checks failing" value={d.site_checks.filter((c: any) => c.status === "fail").length} tone={d.site_checks.some((c: any) => c.status === "fail") ? "bad" : "good"} />
@@ -29,21 +29,21 @@ export function MagpieView({ d }: { d: any }) {
             {uas.map(([ua, v]) => (
               <div key={ua} className="rounded-lg border p-3 text-sm">
                 <div className="font-medium">{UA_LABEL[ua] ?? ua}</div>
-                <div className="text-muted-foreground mb-2 text-xs">{v.succeeded} of {v.tasks} tasks</div>
+                <div className="text-muted-foreground mb-2 text-xs">{v.succeeded} of {v.tasks} confirmed{v.likely ? ` · ${v.likely} likely` : ""}</div>
                 <Bar value={v.tasks ? v.succeeded / v.tasks : 0} />
               </div>
             ))}
           </div>
         </Section>
       )}
-      <Section title="Tasks" description="Each goal an agent tried. Click a row for the path it took. Forms are filled as a dry run and never sent.">
+      <Section title="Tasks" description="Each goal an agent tried. Done = confirmed (expected answer found, form would submit, contact link). Likely = the page's words match the task, so check it by hand. Click a row for the path. Forms are never sent.">
         <Table>
           <TableHeader><TableRow><TableHead className="w-24">Result</TableHead><TableHead>Goal</TableHead><TableHead>As</TableHead><TableHead className="text-right">Pages</TableHead><TableHead>Answer or reason</TableHead></TableRow></TableHeader>
           <TableBody>
             {d.results.map((r: any, i: number) => (
               <Fragment key={i}>
                 <TableRow className="cursor-pointer" onClick={() => setOpen(open === i ? null : i)}>
-                  <TableCell><Verdict v={r.success ? "pass" : "fail"} label={r.success ? "Done" : "Failed"} /></TableCell>
+                  <TableCell><Verdict v={r.verified ? "pass" : r.success ? "warn" : "fail"} label={r.verified ? "Done" : r.success ? "Likely" : "Failed"} /></TableCell>
                   <TableCell className="font-medium whitespace-normal">{r.goal}{r.type === "action" && <Badge variant="outline" className="ml-2">action</Badge>}</TableCell>
                   <TableCell className="text-xs">{UA_LABEL[r.user_agent] ?? r.user_agent}</TableCell>
                   <TableCell className="text-right tabular-nums">{r.pages}</TableCell>
