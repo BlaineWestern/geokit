@@ -1,0 +1,237 @@
+"""Prompt strategy: build the set of questions to track, Light or In-depth.
+
+Propellernet sells this as "Prompt Strategy (Light or In-Depth)". geokit builds it
+from what's already known about the brand, scores each candidate and picks a
+balanced set:
+
+  site          topics from page titles and headings; question headings as-is
+  config        brand, competitors, location and personas
+  Search Console  question-style queries people already search (real demand)
+  autocomplete  Google's suggestions for the main topics (optional, live)
+  Claude        extra prompts written for each persona (optional, paid)
+
+Each prompt gets an intent (discovery, comparison, problem, brand), a topic,
+a source and a priority. Light picks 25, In-depth 100, keeping a mix of intents
+so the set isn't all "best X" questions.
+"""
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+
+import requests
+
+from .http import Http
+
+TIERS = {"light": 25, "in-depth": 100}
+# Share of the set for each intent. Discovery and comparison move buying decisions,
+# so they get most of the slots; brand prompts check what AI says about you.
+MIX = {"discovery": 0.4, "comparison": 0.2, "problem": 0.3, "brand": 0.1}
+SOURCE_BOOST = {"search_console": 3, "autocomplete": 2, "site_question": 1.5, "claude": 1, "template": 0}
+GENERIC = {"home", "about", "about us", "contact", "contact us", "blog", "news", "privacy policy", "cookie policy",
+           "terms", "careers", "team", "our team", "meet the team", "services", "our services", "work", "our work",
+           "case studies", "insights", "resources", "faq", "faqs", "not found", "404", "pricing", "thank you"}
+
+
+def _clean_topic(t: str, brand_names: list[str]) -> str | None:
+    t = re.sub(r"\s+", " ", t).strip(" -|:–—").lower()
+    for b in brand_names:
+        t = re.sub(re.escape(b.lower()), "", t).strip(" -|:–—")
+    t = re.sub(r"^(our|the|a|an)\s+", "", t)
+    t = re.sub(r"\s+(in|near|across)\s+[a-z ]+$", "", t)          # "seo agency in brighton" -> "seo agency"
+    words = t.split()
+    if not t or t in GENERIC or t.endswith("?") or not (1 <= len(words) <= 6) or len(t) < 4:
+        return None
+    if re.search(r"\d{4}|page \d|\bcookie|\bprivacy", t):
+        return None
+    return t
+
+
+def site_signals(pages: list[dict], brand_names: list[str]) -> tuple[list[tuple[str, int]], list[str]]:
+    """Topics (with how many pages mention them) and question headings, from crawled pages' signals."""
+    topics, questions = Counter(), []
+    for p in pages:
+        sig = p.get("signals") or {}
+        parts = re.split(r"\s[|\-–—:]\s", sig.get("title") or "")
+        cands = parts + list(sig.get("h1") or []) + [h for lvl, h in (sig.get("headings") or []) if lvl == 2]
+        seen = set()
+        for c in cands:
+            if c and c.strip().endswith("?") and 3 <= len(c.split()) <= 16:
+                questions.append(c.strip())
+                continue
+            t = _clean_topic(c or "", brand_names)
+            if t and t not in seen:
+                seen.add(t)
+                topics[t] += 1
+    return topics.most_common(40), list(dict.fromkeys(questions))
+
+
+def autocomplete(seed: str, http: Http | None = None, hl: str = "en-GB") -> list[str]:
+    """Google autocomplete suggestions for a seed (the public suggest endpoint)."""
+    http = http or Http()
+    try:
+        r = http.session.get("https://suggestqueries.google.com/complete/search",
+                             params={"client": "firefox", "hl": hl, "q": seed}, timeout=10)
+        r.raise_for_status()
+        data = r.json()
+        return [s for s in data[1] if isinstance(s, str)]
+    except (requests.RequestException, ValueError, IndexError, TypeError):
+        return []
+
+
+def templates(topic: str, brand: str, competitors: list[str], location: str | None) -> list[tuple[str, str]]:
+    loc = f" in {location}" if location else ""
+    out = [
+        (f"best {topic}{loc}", "discovery"),
+        (f"who are the top {topic} providers{loc}", "discovery"),
+        (f"how do I choose a {topic} provider", "discovery"),
+        (f"how much does {topic} cost{loc}", "problem"),
+        (f"what is {topic} and do I need it", "problem"),
+        (f"is {topic} worth it for a small business", "problem"),
+    ]
+    for c in competitors[:3]:
+        out.append((f"{brand} vs {c} for {topic}", "comparison"))
+    if competitors:
+        out.append((f"alternatives to {competitors[0]} for {topic}", "comparison"))
+    return out
+
+
+def brand_prompts(brand: str) -> list[str]:
+    return [f"what is {brand}", f"is {brand} any good", f"{brand} reviews", f"how much does {brand} charge",
+            f"who owns {brand}", f"what does {brand} specialise in"]
+
+
+INTENT_RX = [
+    ("comparison", re.compile(r"\b(vs|versus|compare|comparison|alternative|alternatives|or)\b", re.I)),
+    ("discovery", re.compile(r"\b(best|top|recommend|which|who are|leading|agency|agencies|company|companies|provider)\b", re.I)),
+    ("problem", re.compile(r"^(how|what|why|when|can|should|is|does|do)\b", re.I)),
+]
+
+
+def intent_of(text: str, brand: str) -> str:
+    if brand and brand.lower() in text.lower() and not re.search(r"\bvs\b|alternative", text, re.I):
+        return "brand"
+    for name, rx in INTENT_RX:
+        if rx.search(text):
+            return name
+    return "problem"
+
+
+def claude_prompts(brand: str, topics: list[str], personas: list[dict], n: int = 30) -> list[dict]:
+    from . import claude
+    schema = {"type": "object", "properties": {"prompts": {"type": "array", "items": {
+        "type": "object", "properties": {"text": {"type": "string"}, "persona": {"type": "string"},
+                                         "topic": {"type": "string"}},
+        "required": ["text", "persona", "topic"], "additionalProperties": False}}},
+        "required": ["prompts"], "additionalProperties": False}
+    who = "\n".join(f"- {p['name']}: {p['context']}" for p in personas) or "- a typical buyer"
+    prompt = (f"Write {n} questions real people would type into ChatGPT, Claude or Gemini when they need what "
+              f"{brand} offers, without naming {brand}. Topics: {', '.join(topics[:15])}.\nAudiences:\n{who}\n"
+              "Mix early research, comparing options and ready-to-buy questions. Write them the way people type: "
+              "plain, specific, sometimes long. Give each its audience name (or 'general') and topic.")
+    try:
+        return claude.judge_json(prompt, schema, effort="medium")["prompts"]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = None, tier: str = "light",
+          use_autocomplete: bool = False, use_claude: bool = False, location: str | None = None,
+          http: Http | None = None, suggest=None) -> dict:
+    n = TIERS.get(tier, 25)
+    brand = cfg["brand"]["name"]
+    names = [brand] + list(cfg["brand"].get("aliases", []))
+    comps = [c["name"] for c in cfg.get("competitors", [])]
+    personas = [p for p in cfg.get("personas") or [] if isinstance(p, dict)]
+    location = location or cfg.get("location")
+    existing = {p["text"].lower() if isinstance(p, dict) else str(p).lower() for p in cfg.get("prompts", [])}
+
+    topics, questions = site_signals(pages or [], names)
+    topic_names = [t for t, _ in topics] or [t for p in cfg.get("prompts", [])
+                                             for t in (p.get("tags", []) if isinstance(p, dict) else [])]
+    cands: dict[str, dict] = {}
+
+    def add(text, source, topic=None, intent=None, persona=None, weight=0.0):
+        text = re.sub(r"\s+", " ", (text or "").strip()).rstrip(".")
+        if not (3 <= len(text.split()) <= 30):
+            return
+        key = text.lower()
+        it = intent or intent_of(text, brand)
+        score = SOURCE_BOOST.get(source, 0) + weight + (1 if it in ("discovery", "comparison") else 0)
+        if key in cands:
+            cands[key]["score"] = max(cands[key]["score"], score) + 0.5   # found by two sources
+            cands[key]["sources"] = sorted(set(cands[key]["sources"] + [source]))
+            return
+        cands[key] = {"text": text, "intent": it, "topic": topic, "sources": [source], "score": score,
+                      "personas": [persona] if persona else [], "already_tracked": key in existing}
+
+    for rank, (t, count) in enumerate(topics[:12]):
+        w = min(count, 5) / 5 + (12 - rank) / 12
+        for text, it in templates(t, brand, comps, location):
+            add(text, "template", t, it, weight=w)
+    for q in questions:
+        add(q, "site_question", weight=0.5)
+    for b in brand_prompts(brand):
+        add(b, "template", None, "brand", weight=0.5)
+    if gsc_result:
+        for p in gsc_result.get("suggested_prompts", []):
+            add(p.get("text") if isinstance(p, dict) else p, "search_console")
+    if use_autocomplete:
+        fetch = suggest or (lambda s: autocomplete(s, http))
+        for t in topic_names[:8]:
+            for s in fetch(t)[:8]:
+                add(s, "autocomplete", t, weight=0.3)
+            for s in fetch(f"best {t}")[:5]:
+                add(s, "autocomplete", t, weight=0.3)
+    if use_claude and topic_names:
+        for p in claude_prompts(brand, topic_names, personas, n=min(40, n)):
+            add(p["text"], "claude", p.get("topic"),
+                persona=p.get("persona") if p.get("persona") in {x["name"] for x in personas} else None)
+
+    pool = sorted(cands.values(), key=lambda c: -c["score"])
+    picked, quota = [], {k: max(1, round(v * n)) for k, v in MIX.items()}
+    for c in pool:                      # fill each intent's quota first
+        if quota.get(c["intent"], 0) > 0 and len(picked) < n:
+            picked.append(c)
+            quota[c["intent"]] -= 1
+    for c in pool:                      # then top up with the best of the rest
+        if len(picked) >= n:
+            break
+        if c not in picked:
+            picked.append(c)
+    for i, c in enumerate(picked):
+        c["priority"] = "high" if i < n * 0.3 else "medium" if i < n * 0.7 else "low"
+        c["score"] = round(c["score"], 2)
+    mix = Counter(c["intent"] for c in picked)
+    config_prompts = [{"text": c["text"], "tags": [x for x in [c["intent"], c["topic"]] if x],
+                       **({"personas": c["personas"]} if c["personas"] else {})} for c in picked]
+    return {"brand": brand, "tier": tier, "size": len(picked), "candidates": len(cands),
+            "topics": [{"topic": t, "pages": k} for t, k in topics[:20]],
+            "intent_mix": dict(mix), "sources": dict(Counter(s for c in picked for s in c["sources"])),
+            "prompts": picked, "config_prompts": config_prompts,
+            "note": "Track each prompt 3+ times per model. Prompts marked already_tracked are in your config."}
+
+
+def run(cfg_path: str, site_url: str | None = None, tier: str = "light", gsc_csv: str | None = None,
+        use_autocomplete: bool = False, use_claude: bool = False, max_pages: int = 60, progress=None) -> dict:
+    from . import audit, gsc, visibility
+    cfg = visibility.load_config(cfg_path)
+    pages = []
+    if site_url:
+        cr = audit.crawl(site_url, max_pages=max_pages, progress=progress)
+        pages = list(cr["pages"].values())
+    g = gsc.run(gsc_csv, [cfg["brand"]["name"]] + cfg["brand"].get("aliases", [])) if gsc_csv else None
+    res = build(cfg, pages, g, tier, use_autocomplete, use_claude)
+    res["site"] = site_url
+    return res
+
+
+def to_yaml(res: dict) -> str:
+    import yaml
+    return yaml.safe_dump({"prompts": res["config_prompts"]}, sort_keys=False, allow_unicode=True)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    import sys
+    print(json.dumps(run(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None), indent=2))

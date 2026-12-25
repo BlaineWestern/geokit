@@ -4,7 +4,8 @@ export const API = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 export type Kind = "audit" | "ai_access" | "entity" | "content" | "visibility" | "accuracy" | "logs"
   | "checklist" | "gsc" | "pr_targets" | "compare" | "referrals" | "cwv" | "render" | "redirects" | "social"
-  | "search_console" | "opportunities" | "brief" | "impact" | "rewrite_plan";
+  | "search_console" | "opportunities" | "brief" | "impact" | "rewrite_plan"
+  | "magpie" | "prompt_strategy" | "persona_content" | "coverage" | "briefing";
 
 export const KIND_LABEL: Record<string, string> = {
   checklist: "GEO checklist",
@@ -28,6 +29,11 @@ export const KIND_LABEL: Record<string, string> = {
   brief: "Rewrite brief",
   impact: "Before/after check",
   rewrite_plan: "Rewrite plan",
+  magpie: "Agent tasks",
+  prompt_strategy: "Prompt strategy",
+  persona_content: "Persona content",
+  coverage: "PR coverage",
+  briefing: "Briefing",
 };
 
 export type RunSummary = {
@@ -137,6 +143,7 @@ export type Issue = {
   detail: string; why: string; fix: string; evidence: Record<string, unknown>; change: string; delta: number | null;
   fixed_urls?: string[]; run_id: string; compared_with: string | null; target: string | null; scanned: string | null;
   status: string; owner: string | null;
+  effort?: "low" | "medium" | "high"; impact?: number; fix_order?: number;
 };
 export type IssuesResponse = {
   issues: Issue[]; counts: { priority: Record<string, number>; module: Record<string, number>; change: Record<string, number> };
@@ -152,6 +159,7 @@ export const MODULE_LABEL: Record<string, string> = {
   audit: "Technical", ai_access: "AI access", entity: "Entity", content: "On-page", accuracy: "Accuracy",
   render: "JS render", cwv: "Web Vitals", redirects: "Redirects", checklist: "GEO checklist", social: "Social previews",
   search: "Google Search", page: "Page score",
+  agents: "AI agents",
 };
 
 export function when(iso?: string | null) {

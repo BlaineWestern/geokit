@@ -210,6 +210,43 @@ def main(argv=None):
     pl.add_argument("--llm", action="store_true")
     pl.add_argument("--model")
     pl.add_argument("--out-dir", default="geokit-out/plan")
+    mg = sub.add_parser("agents", help="Can AI agents find information and complete tasks on the site? (Magpie-style)")
+    mg.add_argument("config", help="YAML with site: and tasks: (or a brand config with agent_tasks:)")
+    mg.add_argument("--site", help="Override the site URL")
+    mg.add_argument("--agent", choices=["explorer", "claude"], default="explorer",
+                    help="explorer: free link-following search; claude: Claude browses with tools (paid)")
+    mg.add_argument("--as", dest="user_agents", default="browser",
+                    help="Comma list: browser, ChatGPT-User, Claude-User, Perplexity-User")
+    mg.add_argument("--max-steps", type=int, default=15)
+    mg.add_argument("-o", "--out")
+
+    ps = sub.add_parser("prompts", help="Build a prompt strategy (Light: 25, In-depth: 100) to track")
+    ps.add_argument("config")
+    ps.add_argument("--site", help="Crawl the site for topics and question headings")
+    ps.add_argument("--tier", choices=["light", "in-depth"], default="light")
+    ps.add_argument("--gsc", help="Search Console queries CSV")
+    ps.add_argument("--autocomplete", action="store_true", help="Add Google autocomplete suggestions (live)")
+    ps.add_argument("--claude", action="store_true", help="Add persona prompts written by Claude (paid)")
+    ps.add_argument("--yaml", action="store_true", help="Print a prompts: block to paste into the config")
+    ps.add_argument("-o", "--out")
+
+    pc = sub.add_parser("persona-content", help="Which page answers each persona's prompts, and what to rewrite")
+    pc.add_argument("config")
+    pc.add_argument("site")
+    pc.add_argument("--visibility", nargs="*", help="visibility-*.json runs, to show which pages AI cites")
+    pc.add_argument("--claude", action="store_true", help="Draft the missing answers with Claude (paid)")
+    pc.add_argument("--max-pages", type=int, default=60)
+    pc.add_argument("-o", "--out")
+
+    cv = sub.add_parser("coverage", help="Check PR coverage links: mentions, followed links, AI-cited publications")
+    cv.add_argument("urls", help="Text or CSV file with one coverage URL per line")
+    cv.add_argument("config")
+    cv.add_argument("--visibility", nargs="*", help="visibility-*.json runs, to flag AI-cited publications")
+    cv.add_argument("-o", "--out")
+
+    bf = sub.add_parser("briefing", help="What changed since the last scans, in a few sentences")
+    bf.add_argument("--data-dir", default="geokit-data")
+    bf.add_argument("-o", "--out")
 
     r = sub.add_parser("report", help="Build one HTML report from geokit JSON outputs")
     r.add_argument("inputs", nargs="+")
@@ -450,6 +487,52 @@ def main(argv=None):
         for b in res["briefs"]:
             print(f" {b.get('score', '–'):>4}/100  {b['url']}  {b.get('primary_query') or ''}  -> {b.get('markdown')}")
         print(f"Saved {res['plan_path']}", file=sys.stderr)
+    elif args.cmd == "agents":
+        from . import magpie
+        cfg = magpie.load_tasks(args.config)
+        tasks = cfg.get("tasks") or cfg.get("agent_tasks") or []
+        site = args.site or cfg.get("site")
+        if not site:
+            sys.exit("Give the site with --site or site: in the config")
+        res = magpie.run(site, tasks, args.agent, [u.strip() for u in args.user_agents.split(",")], args.max_steps,
+                         progress=lambda ua, g, ok: _prog(ua, g[:60], None if ok else "failed"))
+        s = res["summary"]
+        print(f"Agents completed {s['succeeded']}/{s['tasks']} tasks ({s['score']}%)")
+        for r_ in res["results"]:
+            print(f"{'ok  ' if r_['success'] else 'FAIL'} [{r_['user_agent']}] {r_['goal']}"
+                  + ("" if r_["success"] else f" — {r_.get('reason')}"))
+        _write(res, args.out, "geokit-out/agents.json")
+    elif args.cmd == "prompts":
+        from . import prompts
+        res = prompts.run(args.config, args.site, args.tier, args.gsc, args.autocomplete, args.claude)
+        if args.yaml:
+            print(prompts.to_yaml(res))
+        else:
+            print(f"{res['size']} prompts from {res['candidates']} candidates · mix {res['intent_mix']}")
+            for p_ in res["prompts"]:
+                print(f"  [{p_['priority']:<6}] {p_['intent']:<10} {p_['text']}")
+        _write(res, args.out, "geokit-out/prompts.json")
+    elif args.cmd == "persona-content":
+        from . import persona_content
+        res = persona_content.run(args.config, args.site, args.visibility, args.claude, args.max_pages)
+        s = res["summary"]
+        print(f"Average answer score {s['avg_score']}/100 · {s['gaps']} gaps · {s['new_pages_needed']} new pages needed")
+        for r_ in res["rows"][:15]:
+            print(f"  {r_['score']:>3} {r_['prompt'][:60]:<60} {r_.get('persona') or '':<20} {r_['page'] or '(no page)'}")
+        _write(res, args.out, "geokit-out/persona-content.json")
+    elif args.cmd == "coverage":
+        from . import coverage
+        res = coverage.run_file(args.urls, args.config, args.visibility)
+        s = res["summary"]
+        print(f"{s['live']} live pieces · {s['followed_links']} followed links · {s['no_link']} unlinked mentions · "
+              f"{s['on_ai_cited_publications']} on AI-cited publications")
+        _write(res, args.out, "geokit-out/coverage.json")
+    elif args.cmd == "briefing":
+        from . import briefing
+        res = briefing.run(args.data_dir)
+        print(res["markdown"])
+        if args.out:
+            _write(res, args.out, args.out)
     elif args.cmd == "serve":
         from . import server
         print(f"geokit dashboard: http://{args.host}:{args.port}", file=sys.stderr)

@@ -157,7 +157,7 @@ function FixFirst({ issues, counts }: { issues: Issue[]; counts: any }) {
             {issues.map((i) => (
               <li key={i.id}><Link href={`/results?tab=issues&issue=${encodeURIComponent(i.id)}`} className="hover:bg-muted/50 grid grid-cols-[5.5rem_1fr_auto] items-center gap-3 rounded px-1 py-2 text-sm">
                 <PriorityBadge p={i.priority} />
-                <span className="min-w-0"><span className="block truncate font-medium">{i.title}</span><span className="text-muted-foreground text-xs">{MODULE_LABEL[i.module] ?? i.module}</span></span>
+                <span className="min-w-0"><span className="block truncate font-medium">{i.title}</span><span className="text-muted-foreground text-xs">{MODULE_LABEL[i.module] ?? i.module}{i.effort ? ` · ${i.effort} effort` : ""}</span></span>
                 <span className="text-muted-foreground text-xs tabular-nums">{i.count} {i.module === "accuracy" ? "claim" : "URL"}{i.count === 1 ? "" : "s"}</span>
               </Link></li>
             ))}

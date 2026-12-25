@@ -24,7 +24,7 @@ import { modelLabel, sortModels } from "@/lib/models";
 import { useData } from "@/lib/use-data";
 import { cn } from "@/lib/utils";
 
-type Mod = { kind: string; help: string; needs: "url" | "config"; paid?: boolean };
+type Mod = { kind: string; help: string; needs: "url" | "config" | "both"; paid?: boolean };
 const MODULES: Mod[] = [
   { kind: "checklist", needs: "url", help: "Full GEO audit: technical, on-site, off-site and tracking, each pass, warn or fail." },
   { kind: "ai_access", needs: "url", help: "robots.txt and live fetches for 19 AI crawlers, llms.txt, raw HTML." },
@@ -36,16 +36,21 @@ const MODULES: Mod[] = [
   { kind: "social", needs: "url", help: "Open Graph, X cards and icons: how a shared link looks on Facebook, LinkedIn, X, Slack, WhatsApp, iMessage, Discord and Google." },
   { kind: "visibility", needs: "config", paid: true, help: "Ask each model your prompts; mentions, citations, share of voice." },
   { kind: "accuracy", needs: "config", paid: true, help: "Check what models say about you against your facts." },
+  { kind: "magpie", needs: "both", help: "Send AI agents to find information and complete tasks (book, enquire) on the site. Uses the agent tasks in the prompt set." },
+  { kind: "prompt_strategy", needs: "both", help: "Build a Light (25) or In-depth (100) prompt set from the site, personas and competitors." },
+  { kind: "persona_content", needs: "both", help: "For each persona's prompts, find the page that answers it, score it and list rewrites." },
 ];
 const TOOLS = [
   { kind: "compare", help: "Did a change work? Baseline against a later visibility scan, with a significance test." },
   { kind: "pr_targets", help: "Sites the models cite for your prompts, minus you and competitors: an outreach list." },
   { kind: "gsc", help: "Search Console queries export: finds AI-style questions to track as prompts. Connected Google? Search & rewrites pulls this live." },
   { kind: "referrals", help: "GA4 traffic acquisition export: visits from AI assistants. Connected Google? Search & rewrites pulls this live." },
+  { kind: "coverage", help: "PR coverage list (one URL per line): live, brand mentioned, link followed or not, and whether AI cites the publication." },
+  { kind: "briefing", help: "What changed since the last scans, in a few sentences: visibility, competitors, sources, issues, agents." },
   { kind: "redirects", help: "Migration redirect map (old URL, new URL): checks every redirect." },
   { kind: "logs", help: "Web server access log (plain text, combined format): AI bot visits by purpose, last seen, and spoofing checked against vendors' published IP ranges." },
 ];
-const FILE_TOOLS = ["gsc", "referrals", "redirects", "logs"];
+const FILE_TOOLS = ["gsc", "referrals", "redirects", "logs", "coverage"];
 
 function Builder({ onStarted }: { onStarted: () => void }) {
   const sp = useSearchParams();
@@ -61,6 +66,9 @@ function Builder({ onStarted }: { onStarted: () => void }) {
   const [every, setEvery] = useState("0");
   const [checkpoint, setCheckpoint] = useState("");
   const [busy, setBusy] = useState(false);
+  const [agent, setAgent] = useState("explorer");
+  const [agentUas, setAgentUas] = useState<string[]>(["browser", "ChatGPT-User", "Claude-User"]);
+  const [tier, setTier] = useState("light");
   const configs = useData(() => api.configs());
   const okFirst = (configs.data || []).find((c) => !c.error)?.name;
   const parsed = useData<any>(() => (configIn || okFirst ? api.parsedConfig(configIn || okFirst!) : Promise.resolve(null)), [configIn, okFirst]); // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -72,8 +80,9 @@ function Builder({ onStarted }: { onStarted: () => void }) {
   const site = parsed.data?.brand?.domains?.[0] || parsed.data?.brand?.domain || "";
   const url = urlIn ?? (site ? (site.startsWith("http") ? site : `https://${site}`) : "");
 
-  const needsUrl = mods.some((m) => MODULES.find((x) => x.kind === m)?.needs === "url");
-  const needsCfg = mods.some((m) => MODULES.find((x) => x.kind === m)?.needs === "config");
+  const needsUrl = mods.some((m) => ["url", "both"].includes(MODULES.find((x) => x.kind === m)?.needs ?? ""));
+  const needsCfg = mods.some((m) => ["config", "both"].includes(MODULES.find((x) => x.kind === m)?.needs ?? ""));
+  const needsAi = mods.some((m) => MODULES.find((x) => x.kind === m)?.needs === "config");
   const nPrompts = parsed.data?.prompts?.length ?? 0;
   const nPersonas = parsed.data?.personas?.length ?? 0;
   const asks = (parsed.data?.prompts || []).reduce((a: number, p: any) => // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -93,8 +102,9 @@ function Builder({ onStarted }: { onStarted: () => void }) {
 
   function job(kind: string) {
     return {
-      kind, url: MODULES.find((m) => m.kind === kind)?.needs === "url" ? url : null,
-      config: MODULES.find((m) => m.kind === kind)?.needs === "config" ? config : null,
+      kind, url: ["url", "both"].includes(MODULES.find((m) => m.kind === kind)?.needs ?? "") ? url : null,
+      config: ["config", "both"].includes(MODULES.find((m) => m.kind === kind)?.needs ?? "") ? config : null,
+      agent, user_agents: agentUas, tier,
       max_pages: maxPages, query: query || null, judge, runs, sitemap_pages: kind === "social" ? socialPages : 0,
       engines: engines.length ? engines : null, brand: parsed.data?.brand?.name ?? null,
     };
@@ -170,7 +180,40 @@ function Builder({ onStarted }: { onStarted: () => void }) {
               })}
             </div>
           </div>
-          {needsCfg && (
+          {mods.includes("magpie") && (
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid gap-2">
+                <Label>Agent</Label>
+                <Select value={agent} onValueChange={setAgent}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="explorer">Explorer (free, follows links)</SelectItem>
+                    <SelectItem value="claude">Claude browsing (uses API key)</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-xs">{(parsed.data?.agent_tasks || []).length} agent tasks in this set. Forms are filled as a dry run, never sent.</p>
+              </div>
+              <div className="grid gap-2">
+                <Label>Visit as</Label>
+                <ToggleGroup type="multiple" value={agentUas} onValueChange={(v) => v.length && setAgentUas(v)} className="flex-wrap justify-start">
+                  {["browser", "ChatGPT-User", "Claude-User", "Perplexity-User"].map((u) => <ToggleGroupItem key={u} value={u}>{u === "browser" ? "Browser" : u}</ToggleGroupItem>)}
+                </ToggleGroup>
+              </div>
+            </div>
+          )}
+          {mods.includes("prompt_strategy") && (
+            <div className="grid gap-2 md:w-1/2">
+              <Label>Prompt strategy size</Label>
+              <Select value={tier} onValueChange={setTier}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="light">Light: 25 prompts</SelectItem>
+                  <SelectItem value="in-depth">In-depth: 100 prompts</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+          {needsAi && (
             <div className="grid gap-4 md:grid-cols-2">
               <div className="grid gap-2">
                 <Label>Models</Label>
@@ -281,6 +324,8 @@ function Tools({ onStarted }: { onStarted: () => void }) {
   const [kind, setKind] = useState("compare");
   const [csv, setCsv] = useState<{ name: string; text: string } | null>(null);
   const [brandTerms, setBrandTerms] = useState("");
+  const [toolCfg, setToolCfg] = useState("");
+  const cfgs = useData(() => api.configs());
   const [picked, setPicked] = useState<string[]>([]);
   const [baseline, setBaseline] = useState("");
   const [testRun, setTestRun] = useState("");
@@ -295,6 +340,7 @@ function Tools({ onStarted }: { onStarted: () => void }) {
     try {
       await api.startJob({
         kind, csv_text: FILE_TOOLS.includes(kind) ? csv?.text ?? null : null,
+        config: kind === "coverage" ? toolCfg || (cfgs.data || []).find((c) => !c.error)?.name || null : null,
         brand_terms: brandTerms ? brandTerms.split(",").map((s) => s.trim()).filter(Boolean) : null,
         run_ids: kind === "pr_targets" ? picked : kind === "compare" ? [baseline, testRun] : null,
         fetch: kind === "logs" ? verifyIps : true, label: kind === "compare" ? "Compare two scans" : null,
@@ -348,11 +394,20 @@ function Tools({ onStarted }: { onStarted: () => void }) {
           {FILE_TOOLS.includes(kind) && (
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="grid gap-2">
-                <Label htmlFor="csv">{kind === "logs" ? "Access log" : "CSV file"}</Label>
-                <Input id="csv" type="file" accept={kind === "logs" ? ".log,.txt,text/plain" : ".csv,text/csv"} onChange={async (e) => { const f = e.target.files?.[0]; setCsv(f ? { name: f.name, text: await f.text() } : null); }} />
+                <Label htmlFor="csv">{kind === "logs" ? "Access log" : kind === "coverage" ? "Coverage URLs (CSV or text)" : "CSV file"}</Label>
+                <Input id="csv" type="file" accept={kind === "logs" || kind === "coverage" ? ".log,.txt,.csv,text/plain,text/csv" : ".csv,text/csv"} onChange={async (e) => { const f = e.target.files?.[0]; setCsv(f ? { name: f.name, text: await f.text() } : null); }} />
               </div>
               {kind === "logs" && (
                 <Label className="font-normal"><Checkbox checked={verifyIps} onCheckedChange={(v) => setVerifyIps(!!v)} /> Check IPs against published ranges</Label>
+              )}
+              {kind === "coverage" && (
+                <div className="grid gap-2">
+                  <Label>Brand</Label>
+                  <Select value={toolCfg || (cfgs.data || []).find((c) => !c.error)?.name || ""} onValueChange={setToolCfg}>
+                    <SelectTrigger><SelectValue placeholder="Choose a brand" /></SelectTrigger>
+                    <SelectContent>{(cfgs.data || []).filter((c) => !c.error).map((c) => <SelectItem key={c.name} value={c.name}>{c.brand}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
               )}
               {kind === "gsc" && (
                 <div className="grid gap-2">
