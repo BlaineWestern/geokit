@@ -108,6 +108,8 @@ def crawl(start_url: str, max_pages: int = 200, http: Http | None = None, respec
             while (queue or sitemap_queue) and len(batch) < min(room, workers * 4):
                 if queue:
                     url = queue.popleft()
+                elif batch:
+                    break      # links found by this wave come before any sitemap-only page
                 else:
                     url = sitemap_queue.popleft()
                     if url in pages or url in batch:

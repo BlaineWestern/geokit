@@ -290,6 +290,11 @@ def answer_score(goal: str, v: View, ignore: set[str] = frozenset()) -> float:
     return max(_answer_score(a, v, ignore) for a in alternatives(goal))
 
 
+def _names(goal: str) -> list[str]:
+    """Capitalised words after the first ("Find what Magpie is" -> ["magpie"]): product or person names."""
+    return [w.lower() for w in re.findall(r"[A-Za-z][\w'-]*", goal)[1:] if w[0].isupper() and w.lower() not in STOP]
+
+
 def _answer_score(goal: str, v: View, ignore: set[str] = frozenset()) -> float:
     terms = [w for w in words(_phrases(goal)) if w not in GOAL_STOP and w not in ignore]
     if not terms or not v.text or (v.status or 0) >= 400:
@@ -307,7 +312,12 @@ def _answer_score(goal: str, v: View, ignore: set[str] = frozenset()) -> float:
             got += 1
         elif any(has_word(body, x) for x in syn):
             got += 0.5
-    return got / len(terms)
+    score = got / len(terms)
+    names = [n for n in _names(goal) if n not in ignore]
+    if names and not set(terms) - set(names) and all(has_word(head, n) or has_word(body, n) for n in names):
+        # The goal is about a named thing and the page talks about it: likely, even if the other words differ.
+        score = max(score, 1.0 if all(has_word(head, n) for n in names) else 0.75)
+    return score
 
 
 def _section(url: str) -> str:

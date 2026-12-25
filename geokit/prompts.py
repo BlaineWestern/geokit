@@ -46,6 +46,14 @@ steps tips ll ve re download watch listen do does did is are and the a an of to 
 ARTICLE_PATH = re.compile(r"/(blog|news|insights?|posts?|articles?|resources|stories|press|podcasts?|events?|tag|"
                           r"tags|category|categories|author|authors|page|guides?|learn|knowledge|ebooks?)(/|$)|/\d{4}/",
                           re.I)
+ABOUT_PATH = re.compile(r"/(about|about-us|who-we-are|awards?|sustainability|esg|careers?|jobs|join-us|working-here|"
+                        r"life-at[^/]*|culture|people|team|our-team|values|b-corp|charity|privacy|legal|terms)(/|$)", re.I)
+BUYING = re.compile(r"\b(agency|agencies|services?|company|companies|consultants?|consultancy|cost|costs|price|prices|"
+                    r"pricing|providers?|freelancers?|specialists?|experts?|hire|uk|london|for (small )?business(es)?|"
+                    r"for charities|vs|versus|alternatives?)\b", re.I)
+VARIANT_END = re.compile(r"\s+(services?|agency|agencies|consultancy|consulting|company|solutions?|specialists?)$")
+import datetime as _dt
+OLD_BEFORE = (_dt.date.today() - _dt.timedelta(days=730)).isoformat()   # article questions older than 2 years drop
 CASE_PATH = re.compile(r"/(work|case-stud(y|ies)|clients?|portfolio|projects?|our-work)/[^/]+", re.I)
 FRAGMENT_END = {"at", "of", "for", "in", "on", "with", "to", "and", "&", "&amp;", "the", "a", "our", "your", "by"}
 # Autocomplete drifts to jobs, places and dictionary look-ups; none of those are buying questions.
@@ -79,16 +87,22 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
     Topics are ranked by where they come from: a service page's title or H1 says what the business sells;
     a home-page H2 is often a slogan ("Start a conversation", "Incredible together"), so it ranks last and
     isn't used as an autocomplete seed (strength < 1)."""
-    topics, questions, strength, first = Counter(), [], Counter(), {}
+    topics, questions, strength, first, article_qs = Counter(), [], Counter(), {}, []
     for p in pages:
         sig = p.get("signals") or {}
         url = p.get("final_url") or p.get("url") or ""
         path = urlparse(url).path or "/"
         parts = re.split(r"\s[|\-–—:]\s", sig.get("title") or "")
         h2 = [h for lvl, h in (sig.get("headings") or []) if lvl == 2]
+        if ABOUT_PATH.search(path):
+            continue        # about, awards, careers, sustainability: slogans and values, not what's sold
         if ARTICLE_PATH.search(path) or CASE_PATH.search(path):
-            # An article: its question headings are useful prompts; its other headings are not topics.
-            questions += [h.strip() for h in [*parts, *h2] if h and h.strip().endswith("?") and 3 <= len(h.split()) <= 16]
+            # An article: its question headings can be prompts (ranked low, recent ones only); its other
+            # headings are not topics.
+            pub = (sig.get("date_published") or sig.get("date_modified") or "")[:10]
+            if not pub or pub >= OLD_BEFORE:
+                article_qs += [h.strip() for h in [*parts, *h2]
+                               if h and h.strip().endswith("?") and 3 <= len(h.split()) <= 16]
             continue
         # Service pages and the home page say what the business sells; elsewhere only titles and H1s count.
         service = bool(SERVICE_PATH.search(path))
@@ -101,6 +115,9 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
                 questions.append(c.strip())
                 continue
             t = _clean_topic(c or "", brand_names)
+            if t:
+                short = VARIANT_END.sub("", t)          # "digital pr services" and "digital pr" are one topic
+                t = short if len(short.split()) >= 2 else t
             if t and t not in seen:
                 seen.add(t)
                 topics[t] += 1
@@ -109,9 +126,10 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
     if len(pages) >= 5:                       # on most pages = site template ("Related work" under every case study)
         topics = Counter({t: k for t, k in topics.items() if k <= max(2, 0.4 * len(pages))})
     ranked = sorted(topics.items(), key=lambda kv: (-strength[kv[0]], -kv[1], first[kv[0]]))[:40]
+    article_qs = [q for q in dict.fromkeys(article_qs) if q not in questions]
     if with_strength:
-        return ranked, list(dict.fromkeys(questions)), dict(strength)
-    return ranked, list(dict.fromkeys(questions))
+        return ranked, list(dict.fromkeys(questions)), dict(strength), article_qs
+    return ranked, list(dict.fromkeys(questions + article_qs))
 
 
 def on_topic(suggestion: str, seed: str, location: str | None = None) -> bool:
@@ -223,7 +241,7 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
     location = location or cfg.get("location")
     existing = {p["text"].lower() if isinstance(p, dict) else str(p).lower() for p in cfg.get("prompts", [])}
 
-    topics, questions, strength = site_signals(pages or [], names, with_strength=True)
+    topics, questions, strength, article_qs = site_signals(pages or [], names, with_strength=True)
     # Topics you set in the config are the topics: the site then only adds its question headings.
     # Without them, the site's topics are used, then tags on existing prompts.
     cfg_topics = [str(t).lower() for t in cfg.get("topics") or []]
@@ -254,6 +272,8 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
             add(text, "template", t, it, weight=w)
     for q in questions:
         add(q, "site_question", weight=0.5)
+    for q in article_qs:                 # questions an old article answered: real, but rarely what a buyer asks
+        add(q, "site_question", weight=-2)
     for b in brand_prompts(brand):
         add(b, "template", None, "brand", weight=0.5)
     if gsc_result:
@@ -261,11 +281,13 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
             add(p.get("text") if isinstance(p, dict) else p, "search_console")
     if use_autocomplete:
         fetch = suggest or (lambda s: autocomplete(s, http))
-        seeds = [t for t in topic_names if strength.get(t, 1) >= 1][:8]
+        # One-word topics ("content", "ebb") drift to cameras and rifles; seed with two-word topics only, and
+        # keep a suggestion only if it reads like someone buying (agency, cost, services, vs ...).
+        seeds = [t for t in topic_names if strength.get(t, 1) >= 1 and len(t.split()) >= 2][:8]
         for t in seeds:
-            for s in [x for x in fetch(t) if on_topic(x, t, location)][:8]:
+            for s in [x for x in fetch(f"{t} agency") + fetch(t) if on_topic(x, t, location) and BUYING.search(x)][:8]:
                 add(s, "autocomplete", t, weight=0.3)
-            for s in [x for x in fetch(f"best {t}") if on_topic(x, t, location)][:5]:
+            for s in [x for x in fetch(f"best {t}") if on_topic(x, t, location) and BUYING.search(x)][:5]:
                 add(s, "autocomplete", t, weight=0.3)
     if use_claude and topic_names:
         for p in claude_prompts(brand, topic_names, personas, n=min(40, n)):
@@ -312,6 +334,9 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
                         "autocomplete or Claude to fill the set.")
     if not topics:
         warnings.append("No topics found on the site: pages may be thin, failing, or all navigation headings.")
+    if not cfg_topics:
+        warnings.insert(0, "Topics were guessed from the site. Check the topic list, then set topics: in the config "
+                           "(what you sell, in customers' words) for a set you can rely on.")
     config_prompts = [{"text": c["text"], "tags": [x for x in [c["intent"], c["topic"]] if x],
                        **({"personas": c["personas"]} if c["personas"] else {})} for c in picked]
     return {"brand": brand, "tier": tier, "size": len(picked), "candidates": len(cands),

@@ -439,3 +439,51 @@ def test_round4_topics_suggestions_and_routes():
     finally:
         srv.shutdown()
     assert r["success"] and r["answer_url"].endswith("/ai/labs/magpie"), [s["url"] for s in r["steps"]]
+
+
+def test_round5_crawl_order_topics_and_names():
+    from geokit import prompts as pm
+    from geokit.page import parse
+    sig = parse("https://x.co/", '<a href="/services/">Services</a><a href="/about/">About</a><a href="/ai/">AI</a>')
+    assert sig.internal_links == ["https://x.co/services/", "https://x.co/about/", "https://x.co/ai/"]
+    pages = [{"url": "https://x.co/sustainability", "signals": {"title": "Putting people and the planet first", "h1": [], "headings": []}},
+             {"url": "https://x.co/about/awards", "signals": {"title": "Awards and accolades", "h1": [], "headings": []}},
+             {"url": "https://x.co/services/digital-pr", "signals": {"title": "Digital PR services", "h1": ["Digital PR"], "headings": []}},
+             {"url": "https://x.co/blog/old", "signals": {"title": "Old post", "date_published": "2015-01-01",
+                                                         "h1": [], "headings": [(2, "What is an Internal Promotion?")]}}]
+    topics, qs, strength, aq = pm.site_signals(pages, ["X"], with_strength=True)
+    assert [t for t, _ in topics] == ["digital pr"]
+    assert not aq
+    calls = []
+    res = pm.build({"brand": {"name": "X"}}, pages, None, "light", use_autocomplete=True,
+                   suggest=lambda s: calls.append(s) or [f"{s} agency uk", "best digital pr player for windows"])
+    assert all(len(c.split()) >= 2 for c in calls)
+    assert not any("player" in p["text"] for p in res["prompts"])
+    assert res["warnings"][0].startswith("Topics were guessed")
+
+
+def test_crawl_reaches_menu_before_sitemap():
+    links = "".join(f'<a href="/s{i}">s{i}</a>' for i in range(3))
+    pages = {"/": f"<html><body>{links}</body></html>", "/robots.txt": "User-agent: *\nAllow: /"}
+    pages.update({f"/s{i}": "<html><body>x</body></html>" for i in range(3)})
+    pages.update({f"/old{i}": "<html><body>x</body></html>" for i in range(20)})
+    srv, url = _serve(pages)
+    pages["/sitemap.xml"] = ('<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                             + "".join(f"<url><loc>{url}/old{i}</loc></url>" for i in range(20)) + "</urlset>")
+    try:
+        cr = audit.crawl(url + "/", max_pages=4)
+    finally:
+        srv.shutdown()
+    assert sorted(cr["pages"]) == sorted([url + "/"] + [f"{url}/s{i}" for i in range(3)])
+
+
+def test_named_thing_in_body_is_likely():
+    pages = {"/": '<html><head><title>Agency</title></head><body><a href="/labs">Labs</a></body></html>',
+             "/labs": "<html><head><title>Labs</title></head><body><h1>Our experiments</h1><p>Magpie sends AI agents "
+                      "to your site.</p></body></html>"}
+    srv, url = _serve(pages)
+    try:
+        r = magpie.run(url, [{"goal": "Find what Magpie is"}, {"goal": "Find which services Labs offers"}])["results"]
+    finally:
+        srv.shutdown()
+    assert r[0]["success"] and not r[0]["verified"] and r[0]["answer_url"].endswith("/labs")
