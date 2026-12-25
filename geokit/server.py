@@ -87,6 +87,10 @@ class GoogleSettings(BaseModel):
     auto_refresh: bool | None = None
 
 
+class TopicsBody(BaseModel):
+    topics: list[str]
+
+
 class ConfigBody(BaseModel):
     text: str
 
@@ -775,9 +779,24 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                      **pstats.get(x["name"], {})} for x in plist]
         return {"name": name, "personas": personas, "brand": cfg.get("brand") or {}, "competitors": cfg.get("competitors") or [],
                 "engines": engines_cfg, "runs": cfg.get("runs_per_prompt", cfg.get("runs", 1)), "facts": facts,
-                "agent_tasks": cfg.get("agent_tasks") or [],
+                "agent_tasks": cfg.get("agent_tasks") or [], "topics": cfg.get("topics") or [],
                 "prompts": [{**x, **stats.get(x["text"], {})} for x in prompts]}
 
+
+    @app.post("/api/configs/{name}/topics")
+    def set_topics(name: str, body: TopicsBody):
+        """Set the config's topics: (what the brand sells, in customers' words). Rewrites the YAML."""
+        p = cfg_path(name)
+        if not p.exists():
+            raise HTTPException(404, "Config not found")
+        cfg = yaml.safe_load(p.read_text()) or {}
+        topics = list(dict.fromkeys(str(t).strip().lower()[:80] for t in body.topics if str(t).strip()))[:40]
+        if topics:
+            cfg["topics"] = topics
+        else:
+            cfg.pop("topics", None)
+        p.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
+        return {"topics": topics}
 
     @app.post("/api/configs/{name}/prompts")
     def edit_prompts(name: str, body: PromptEdit):

@@ -487,3 +487,35 @@ def test_named_thing_in_body_is_likely():
     finally:
         srv.shutdown()
     assert r[0]["success"] and not r[0]["verified"] and r[0]["answer_url"].endswith("/labs")
+
+
+def test_round6_weak_topics_are_suggestions_only():
+    from geokit import prompts as pm
+    home_only = [{"url": "https://contiguous.studio/", "signals": {
+        "title": "Contiguous: making complexity legible", "h1": [], "headings": [(2, "Start a conversation")]}}]
+    cfg = {"brand": {"name": "Contiguous Studio", "domains": ["contiguous.studio"]}}
+    res = pm.build(cfg, home_only, None, "light")
+    assert all(p["intent"] == "brand" or p["sources"] != ["template"] or not p["topic"] for p in res["prompts"])
+    assert not any("start a conversation" in p["text"] or "complexity" in p["text"] for p in res["prompts"])
+    sug = {s["topic"]: s for s in res["suggested_topics"]}
+    assert "making complexity legible" in sug and sug["start a conversation"]["why"] == "home page heading"
+    assert not any("contiguous" in t for t in sug)
+    pages = [{"url": f"https://x.co/services/{u}", "signals": {"title": f"{t} | X", "h1": [t], "headings": []}}
+             for u, t in [("a", "Strategy & insights"), ("b", "Strategy & insight"), ("c", "Content services"), ("d", "Content")]]
+    names = [t for t, _ in pm.site_signals(pages, ["X"])[0]]
+    assert names == ["strategy & insight", "content services"] or names == ["strategy & insights", "content services"], names
+    res = pm.build({"brand": {"name": "X"}}, pages, None, "light")
+    assert not any(p["topic"] == "content" for p in res["prompts"])
+    for bad in ["digital pr agency india", "analytics services llc", "strategy & insights associate consultant"]:
+        assert not pm.on_topic(bad, bad.split(" ")[0])
+
+
+def test_topics_endpoint(tmp_path):
+    from fastapi.testclient import TestClient
+    from geokit.server import create_app
+    import yaml
+    c = TestClient(create_app(tmp_path, scheduler_thread=False))
+    (tmp_path / "configs" / "x.yaml").write_text(yaml.safe_dump({"brand": {"name": "X"}, "prompts": []}))
+    assert c.post("/api/configs/x.yaml/topics", json={"topics": ["Digital PR", "digital pr", " SEO "]}).json() == {
+        "topics": ["digital pr", "seo"]}
+    assert c.get("/api/configs/x.yaml/parsed").json()["topics"] == ["digital pr", "seo"]

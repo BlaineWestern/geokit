@@ -94,6 +94,8 @@ export const api = {
     return req<any>(`/api/evidence?${q}`); // eslint-disable-line @typescript-eslint/no-explicit-any
   },
   parsedConfig: (name: string) => req<any>(`/api/configs/${encodeURIComponent(name)}/parsed`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  setTopics: (name: string, topics: string[]) =>
+    req<{ topics: string[] }>(`/api/configs/${encodeURIComponent(name)}/topics`, { method: "POST", body: JSON.stringify({ topics }) }),
   editPrompts: (name: string, body: { add?: { text: string; tags?: string[] }[]; remove?: string[] }) =>
     req<{ prompts: number; added: number; removed: number }>(`/api/configs/${encodeURIComponent(name)}/prompts`, { method: "POST", body: JSON.stringify(body) }),
   branding: () => req<{ client?: string; agency?: string; logo?: string; color?: string }>(`/api/branding`),

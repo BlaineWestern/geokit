@@ -92,7 +92,7 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
         sig = p.get("signals") or {}
         url = p.get("final_url") or p.get("url") or ""
         path = urlparse(url).path or "/"
-        parts = re.split(r"\s[|\-–—:]\s", sig.get("title") or "")
+        parts = re.split(r"\s[|\-–—:]\s|:\s", sig.get("title") or "")
         h2 = [h for lvl, h in (sig.get("headings") or []) if lvl == 2]
         if ABOUT_PATH.search(path):
             continue        # about, awards, careers, sustainability: slogans and values, not what's sold
@@ -125,6 +125,17 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
                 first.setdefault(t, len(first))     # crawl order: pages near home come first
     if len(pages) >= 5:                       # on most pages = site template ("Related work" under every case study)
         topics = Counter({t: k for t, k in topics.items() if k <= max(2, 0.4 * len(pages))})
+    groups: dict[str, list[str]] = {}
+    for t in topics:
+        groups.setdefault(_topic_key(t), []).append(t)
+    for ts in groups.values():
+        if len(ts) > 1:
+            keep = min(ts, key=lambda x: (len(x.split()) < 2, len(x)))   # shortest name of 2+ words
+            for t in ts:
+                if t != keep:
+                    topics[keep] += topics.pop(t)
+                    strength[keep] = max(strength[keep], strength.pop(t, 0))
+                    first[keep] = min(first[keep], first.pop(t))
     ranked = sorted(topics.items(), key=lambda kv: (-strength[kv[0]], -kv[1], first[kv[0]]))[:40]
     article_qs = [q for q in dict.fromkeys(article_qs) if q not in questions]
     if with_strength:
@@ -132,10 +143,25 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
     return ranked, list(dict.fromkeys(questions + article_qs))
 
 
+def _topic_key(t: str) -> str:
+    t = VARIANT_END.sub("", t.replace("&amp;", "&"))
+    return " ".join(w[:-1] if w.endswith("s") and len(w) > 3 else w for w in re.findall(r"[a-z0-9&]+", t))
+
+
+COUNTRIES = re.compile(r"\b(india|pakistan|nigeria|usa|canada|australia|dubai|uae|singapore|philippines|nepal|"
+                       r"bangladesh|malaysia|kenya|south africa|new zealand|ireland|germany|france|spain|italy|"
+                       r"texas|california|new york|chicago|toronto|sydney|melbourne|mumbai|delhi|bangalore|noida)\b", re.I)
+JOB_OR_COMPANY = re.compile(r"\b(inc|llc|ltd|limited|plc|gmbh|associate|executive|manager|coordinator|assistant|"
+                            r"director|officer|analyst|intern|apprentice|graduate|vacanc(y|ies))\b", re.I)
+
+
 def on_topic(suggestion: str, seed: str, location: str | None = None) -> bool:
     """Keep an autocomplete suggestion only if it still contains every word of the seed topic, isn't about
     jobs, courses or word meanings, and doesn't name a place other than the brand's location."""
-    if OFF_TOPIC.search(suggestion):
+    if OFF_TOPIC.search(suggestion) or JOB_OR_COMPANY.search(suggestion):
+        return False
+    c = COUNTRIES.search(suggestion)
+    if c and not (location and location.lower() in c.group(0).lower()):
         return False
     m = re.search(r"\b(in|near)\s+([a-z][a-z ]*)$", suggestion.lower())
     if m and not (location and location.lower() in m.group(2)) and not re.search(r"\b(uk|england|britain)\b", m.group(2)):
@@ -235,7 +261,8 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
           http: Http | None = None, suggest=None) -> dict:
     n = TIERS.get(tier, 25)
     brand = cfg["brand"]["name"]
-    names = [brand] + list(cfg["brand"].get("aliases", []))
+    names = [brand] + list(cfg["brand"].get("aliases", [])) + [
+        re.sub(r"^www\.", "", d.split("//")[-1]).split(".")[0] for d in cfg["brand"].get("domains", []) if d]
     comps = [c["name"] for c in cfg.get("competitors", [])]
     personas = [p for p in cfg.get("personas") or [] if isinstance(p, dict)]
     location = location or cfg.get("location")
@@ -245,9 +272,16 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
     # Topics you set in the config are the topics: the site then only adds its question headings.
     # Without them, the site's topics are used, then tags on existing prompts.
     cfg_topics = [str(t).lower() for t in cfg.get("topics") or []]
+    suggested = [{"topic": t, "pages": k, "strength": strength.get(t, 0),
+                  "why": "service page" if strength.get(t, 0) >= 2 else "page title" if strength.get(t, 0) >= 1
+                  else "home page heading"} for t, k in topics[:20]]
     if cfg_topics:
         topics = [(t, 5) for t in cfg_topics]
         strength = {t: 3 for t in cfg_topics}
+    else:
+        # Guessed topics: only those from service pages and page titles build prompts, and never one word
+        # ("content" means streaming as often as copywriting). Home-page headings are only suggestions.
+        topics = [(t, k) for t, k in topics if strength.get(t, 0) >= 1 and len(t.split()) >= 2]
     topic_names = [t for t, _ in topics] or list(dict.fromkeys(
         t for p in cfg.get("prompts", []) for t in (p.get("tags", []) if isinstance(p, dict) else [])))
     cands: dict[str, dict] = {}
@@ -266,7 +300,7 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
         cands[key] = {"text": text, "intent": it, "topic": topic, "sources": [source], "score": score,
                       "personas": [persona] if persona else [], "already_tracked": key in existing}
 
-    for rank, (t, count) in enumerate(topics[:12]):
+    for rank, (t, count) in enumerate([x for x in topics if len(x[0].split()) >= 2 or cfg_topics][:12]):
         w = min(count, 5) / 5 + (12 - rank) / 12
         for text, it in templates(t, brand, comps, location):
             add(text, "template", t, it, weight=w)
@@ -335,12 +369,14 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
     if not topics:
         warnings.append("No topics found on the site: pages may be thin, failing, or all navigation headings.")
     if not cfg_topics:
-        warnings.insert(0, "Topics were guessed from the site. Check the topic list, then set topics: in the config "
-                           "(what you sell, in customers' words) for a set you can rely on.")
+        warnings.insert(0, "Topics were guessed from the site. Tick the right ones under Suggested topics (or set "
+                           "topics: in the config, in customers' words) and run this again for a set you can rely on.")
     config_prompts = [{"text": c["text"], "tags": [x for x in [c["intent"], c["topic"]] if x],
                        **({"personas": c["personas"]} if c["personas"] else {})} for c in picked]
     return {"brand": brand, "tier": tier, "size": len(picked), "candidates": len(cands),
             "topics": [{"topic": t, "pages": k} for t, k in topics[:20]],
+            "topics_from": "config" if cfg_topics else "site",
+            "suggested_topics": [] if cfg_topics else suggested,
             "intent_mix": dict(mix), "sources": dict(Counter(s for c in picked for s in c["sources"])),
             "prompts": picked, "config_prompts": config_prompts, "warnings": warnings,
             "note": "Track each prompt 3+ times per model. Prompts marked already_tracked are in your config."}

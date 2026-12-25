@@ -513,6 +513,10 @@ def main(argv=None):
             print(f"{res['size']} prompts from {res['candidates']} candidates · mix {res['intent_mix']}")
             for w in res.get("warnings", []):
                 print(" !", w, file=sys.stderr)
+            if res.get("suggested_topics"):
+                print("Suggested topics (add the right ones under topics: in the config):", file=sys.stderr)
+                for t in res["suggested_topics"]:
+                    print(f"   - {t['topic']}  ({t['why']})", file=sys.stderr)
             for p_ in res["prompts"]:
                 print(f"  [{p_['priority']:<6}] {p_['intent']:<10} {p_['text']}")
         _write(res, args.out, "geokit-out/prompts.json")

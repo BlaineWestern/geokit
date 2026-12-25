@@ -400,7 +400,7 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
                            answer=_snippet(v.text, expect[0]))
         if kind == "find" and not expect:
             sc = answer_score(goal, v, brand)
-            if sc >= 0.99:
+            if sc >= 0.99 or (sc >= 0.75 and _names(goal)):      # a page about the named thing: stop here
                 return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
                                answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2), verified=False,
                                note="No expected answer set: judged by the page's title, headings and text. "
