@@ -46,6 +46,12 @@ steps tips ll ve re download watch listen do does did is are and the a an of to 
 ARTICLE_PATH = re.compile(r"/(blog|news|insights?|posts?|articles?|resources|stories|press|podcasts?|events?|tag|"
                           r"tags|category|categories|author|authors|page|guides?|learn|knowledge|ebooks?)(/|$)|/\d{4}/",
                           re.I)
+CASE_PATH = re.compile(r"/(work|case-stud(y|ies)|clients?|portfolio|projects?|our-work)/[^/]+", re.I)
+FRAGMENT_END = {"at", "of", "for", "in", "on", "with", "to", "and", "&", "&amp;", "the", "a", "our", "your", "by"}
+# Autocomplete drifts to jobs, places and dictionary look-ups; none of those are buying questions.
+OFF_TOPIC = re.compile(r"\b(jobs?|salary|salaries|careers?|internships?|near me|meaning|definition|synonyms?|antonyms?|"
+                       r"crossword|in hindi|in urdu|in tagalog|in tamil|translate|pdf|ppt|quotes?|lyrics|reddit|"
+                       r"course|courses|certification|class \d+|for kids)\b", re.I)
 SERVICE_PATH = re.compile(r"/(services?|what-we-do|solutions?|expertise|capabilities|offer|offers|work-with-us|"
                           r"products?|pricing)(/|$)", re.I)
 
@@ -57,11 +63,13 @@ def _clean_topic(t: str, brand_names: list[str]) -> str | None:
     t = re.sub(r"^(our|the|a|an)\s+", "", t)
     t = re.sub(r"\s+(in|near|across)\s+[a-z ]+$", "", t)          # "seo agency in brighton" -> "seo agency"
     words = t.split()
-    if not t or t in GENERIC or t.endswith("?") or not (1 <= len(words) <= 6) or len(t) < 4:
+    if not t or t in GENERIC or t.endswith("?") or not (1 <= len(words) <= 6) or len(t) < 3:
         return None
     if re.search(r"\d{4}|page \d|\bcookie|\bprivacy", t):
         return None
     if all(w in FURNITURE for w in re.findall(r"[a-z]+", t)):
+        return None
+    if t.split()[-1] in FRAGMENT_END:          # "ai at", "life at": a heading cut before the brand name
         return None
     return t
 
@@ -71,14 +79,14 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
     Topics are ranked by where they come from: a service page's title or H1 says what the business sells;
     a home-page H2 is often a slogan ("Start a conversation", "Incredible together"), so it ranks last and
     isn't used as an autocomplete seed (strength < 1)."""
-    topics, questions, strength = Counter(), [], Counter()
+    topics, questions, strength, first = Counter(), [], Counter(), {}
     for p in pages:
         sig = p.get("signals") or {}
         url = p.get("final_url") or p.get("url") or ""
         path = urlparse(url).path or "/"
         parts = re.split(r"\s[|\-–—:]\s", sig.get("title") or "")
         h2 = [h for lvl, h in (sig.get("headings") or []) if lvl == 2]
-        if ARTICLE_PATH.search(path):
+        if ARTICLE_PATH.search(path) or CASE_PATH.search(path):
             # An article: its question headings are useful prompts; its other headings are not topics.
             questions += [h.strip() for h in [*parts, *h2] if h and h.strip().endswith("?") and 3 <= len(h.split()) <= 16]
             continue
@@ -97,16 +105,23 @@ def site_signals(pages: list[dict], brand_names: list[str], with_strength: bool 
                 seen.add(t)
                 topics[t] += 1
                 strength[t] = max(strength[t], wt)
+                first.setdefault(t, len(first))     # crawl order: pages near home come first
     if len(pages) >= 5:                       # on most pages = site template ("Related work" under every case study)
         topics = Counter({t: k for t, k in topics.items() if k <= max(2, 0.4 * len(pages))})
-    ranked = sorted(topics.items(), key=lambda kv: (-strength[kv[0]], -kv[1], kv[0]))[:40]
+    ranked = sorted(topics.items(), key=lambda kv: (-strength[kv[0]], -kv[1], first[kv[0]]))[:40]
     if with_strength:
         return ranked, list(dict.fromkeys(questions)), dict(strength)
     return ranked, list(dict.fromkeys(questions))
 
 
-def on_topic(suggestion: str, seed: str) -> bool:
-    """Keep an autocomplete suggestion only if it still contains every word of the seed topic."""
+def on_topic(suggestion: str, seed: str, location: str | None = None) -> bool:
+    """Keep an autocomplete suggestion only if it still contains every word of the seed topic, isn't about
+    jobs, courses or word meanings, and doesn't name a place other than the brand's location."""
+    if OFF_TOPIC.search(suggestion):
+        return False
+    m = re.search(r"\b(in|near)\s+([a-z][a-z ]*)$", suggestion.lower())
+    if m and not (location and location.lower() in m.group(2)) and not re.search(r"\b(uk|england|britain)\b", m.group(2)):
+        return False
     sw = set(re.findall(r"[a-z0-9]+", suggestion.lower()))
     return all(w in sw for w in re.findall(r"[a-z0-9]+", seed.lower()) if w not in ("best", "a", "the", "of", "for"))
 
@@ -248,9 +263,9 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
         fetch = suggest or (lambda s: autocomplete(s, http))
         seeds = [t for t in topic_names if strength.get(t, 1) >= 1][:8]
         for t in seeds:
-            for s in [x for x in fetch(t) if on_topic(x, t)][:8]:
+            for s in [x for x in fetch(t) if on_topic(x, t, location)][:8]:
                 add(s, "autocomplete", t, weight=0.3)
-            for s in [x for x in fetch(f"best {t}") if on_topic(x, t)][:5]:
+            for s in [x for x in fetch(f"best {t}") if on_topic(x, t, location)][:5]:
                 add(s, "autocomplete", t, weight=0.3)
     if use_claude and topic_names:
         for p in claude_prompts(brand, topic_names, personas, n=min(40, n)):
@@ -259,15 +274,33 @@ def build(cfg: dict, pages: list[dict] | None = None, gsc_result: dict | None = 
 
     pool = sorted(cands.values(), key=lambda c: -c["score"])
     picked, quota = [], {k: max(1, round(v * n)) for k, v in MIX.items()}
+    per_topic, cap = Counter(), max(2, n // 8)     # no one topic fills the set
+
+    def room(c):
+        return not c["topic"] or per_topic[c["topic"]] < cap
+
+    def take(c):
+        picked.append(c)
+        if c["topic"]:
+            per_topic[c["topic"]] += 1
     for c in pool:                      # fill each intent's quota first
-        if quota.get(c["intent"], 0) > 0 and len(picked) < n:
-            picked.append(c)
+        if quota.get(c["intent"], 0) > 0 and len(picked) < n and room(c):
+            take(c)
+            quota[c["intent"]] -= 1
+    for c in pool:                      # an intent still short (few topics): fill it past the cap
+        if quota.get(c["intent"], 0) > 0 and len(picked) < n and c not in picked:
+            take(c)
             quota[c["intent"]] -= 1
     for c in pool:                      # then top up with the best of the rest
         if len(picked) >= n:
             break
+        if c not in picked and room(c):
+            take(c)
+    for c in pool:                      # only if topics ran out, relax the cap
+        if len(picked) >= n:
+            break
         if c not in picked:
-            picked.append(c)
+            take(c)
     for i, c in enumerate(picked):
         c["priority"] = "high" if i < n * 0.3 else "medium" if i < n * 0.7 else "low"
         c["score"] = round(c["score"], 2)

@@ -408,3 +408,34 @@ def test_who_runs_needs_a_role_and_word_passes_are_likely():
 def test_root_url_with_and_without_slash_is_one_address():
     from geokit.http import normalise
     assert normalise("https://www.example.com") == normalise("https://www.example.com/") == "https://www.example.com/"
+
+
+def test_round4_topics_suggestions_and_routes():
+    from geokit import prompts as pm
+    pages = [{"url": "https://x.co/", "signals": {"title": "Acme", "h1": [], "headings": [(2, "AI at Acme")]}}]
+    pages += [{"url": f"https://x.co/services/{s.replace(' ', '-')}", "signals": {"title": f"{s} | Acme", "h1": [s], "headings": []}}
+              for s in ["seo", "digital pr", "paid media", "automotive marketing", "content strategy", "link building",
+                        "web analytics", "conversion rate optimisation", "brand strategy", "social media"]]
+    pages += [{"url": "https://x.co/work/puregym", "signals": {"title": "AI overview race for PureGym | Acme", "h1": [], "headings": []}}]
+    topics, _ = pm.site_signals(pages, ["Acme"])
+    names = [t for t, _ in topics]
+    assert names[:4] == ["seo", "digital pr", "paid media", "automotive marketing"]   # crawl order, not a-z
+    assert "ai" not in names and not any("puregym" in t for t in names)
+    for bad in ["automotive marketing jobs near me", "advanced seo training in nepal", "seo meaning in hindi"]:
+        assert not pm.on_topic(bad, bad.split(" jobs")[0].split(" in ")[0].split(" meaning")[0])
+    assert pm.on_topic("seo agency in brighton", "seo agency", "Brighton")
+    res = pm.build({"brand": {"name": "Acme"}, "competitors": [{"name": "B"}]}, pages, None, "light")
+    from collections import Counter
+    assert max(Counter(p["topic"] for p in res["prompts"] if p["topic"]).values()) <= 3
+
+    site = {"/": '<html><head><title>Agency</title></head><body>' + "".join(
+        f'<a href="/services/s{i}">Service {i}</a>' for i in range(8)) + '<a href="/ai/labs">Our labs</a></body></html>',
+        "/ai/labs": '<html><head><title>Labs</title></head><body><a href="/ai/labs/magpie">Our agent tester</a></body></html>',
+        "/ai/labs/magpie": "<html><head><title>Magpie</title></head><body><h1>What is Magpie?</h1><p>An agent tester.</p></body></html>"}
+    site.update({f"/services/s{i}": f"<html><head><title>Service {i}</title></head><body>Text {i}</body></html>" for i in range(8)})
+    srv, url = _serve(site)
+    try:
+        r = magpie.run(url, [{"goal": "Find what Magpie is"}], max_steps=6)["results"][0]
+    finally:
+        srv.shutdown()
+    assert r["success"] and r["answer_url"].endswith("/ai/labs/magpie"), [s["url"] for s in r["steps"]]

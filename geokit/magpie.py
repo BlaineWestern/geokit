@@ -316,17 +316,26 @@ def _section(url: str) -> str:
 
 
 def link_score(goal_words: set[str], link_words: set[str], link: str, visited_sections: set[str]) -> float:
-    """How promising a link is for the goal: goal words (or synonyms) in its text or path, plus a small
-    bonus for a section of the site not yet looked at, so a search doesn't read every page of one section."""
+    """How promising a link is for the goal: goal words (or synonyms) in its text or path. A small bonus for
+    a section of the site not yet looked at is added each step in _priority, so a search doesn't read every
+    page of one section first."""
     sc = 0.0
     for w in goal_words - GOAL_STOP:
         if w in link_words:
             sc += 1
         elif _expand(w) & link_words:
             sc += 0.7
-    if _section(link) not in visited_sections:
-        sc += 0.2
+    if sc == 0 and link_words & HUBS:
+        sc += 0.3            # nothing matches the goal: product and tool hubs are where unknown names live
     return sc
+
+
+HUBS = {"labs", "lab", "tools", "tool", "products", "product", "platform", "technology", "innovation", "software"}
+
+
+def _priority(entry, visited_sections) -> tuple:
+    base, depth, link, _ = entry
+    return (-(base + (0.2 if _section(link) not in visited_sections else 0)), depth)
 
 
 def form_fit(form: Form, goal: str) -> float:
@@ -353,7 +362,7 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
     goal, kind, expect = task["goal"], task.get("type", "find"), task.get("expect") or []
     g = words(_phrases(goal))
     start = normalise(task.get("start") or site.start, site.start)
-    frontier = [(0.0, 0, start, None)]   # (-score, depth, url, via link text)
+    frontier = [(0.0, 0, start, None)]   # (score, depth, url, via link text); ranked afresh each step
     seen, steps, blockers, notes = set(), [], [], []
     brand = words(urlparse(site.start).hostname.removeprefix("www.").split(".")[0]) if urlparse(site.start).hostname else set()
     contact_goal = kind == "action" and bool(words(goal) & SYNONYMS["contact"]) or bool(words(goal) & {"email", "phone"})
@@ -362,7 +371,7 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
     visited_sections: set[str] = set()
     t0 = time.monotonic()
     while frontier and len(steps) < max_steps:
-        frontier.sort(key=lambda x: (x[0], x[1]))
+        frontier.sort(key=lambda x: _priority(x, visited_sections))
         _, depth, url, via = frontier.pop(0)
         if page_key(url) in seen:
             continue
@@ -402,17 +411,17 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
                 lw = words(text) | words(urlparse(link).path.replace("-", " ").replace("/", " "))
                 score = link_score(g, lw, link, visited_sections)
                 score += 0.5 if any(x in lw for x in ("contact", "book", "pricing", "prices")) and kind == "action" else 0
-                frontier.append((-score, depth + 1, link, text))
+                frontier.append((score, depth + 1, link, text))
         # Nothing linked from here matches the task: look at the sitemap's URLs, as an agent reading
         # sitemap.xml or llms.txt would.
-        if not sitemap_added and (not frontier or max(-f[0] for f in frontier) < 0.7):
+        if not sitemap_added and (not frontier or max(f[0] for f in frontier) < 0.7):
             sitemap_added = True
             for link in site.map_urls():
                 if page_key(link) not in seen:
                     lw = words(urlparse(link).path.replace("-", " ").replace("/", " "))
                     sc_ = link_score(g, lw, link, visited_sections)
                     if sc_:
-                        frontier.append((-sc_, depth + 1, link, "sitemap"))
+                        frontier.append((sc_, depth + 1, link, "sitemap"))
         if contact_goal and v.contacts:
             kinds_ = sorted({k for k, _ in v.contacts})
             return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,

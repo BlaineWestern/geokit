@@ -303,7 +303,8 @@ def analyse(crawl_result: dict) -> dict:
 
     crawled_ok = {u for u, p in pages.items() if p.get("status") == 200}
     sm = set(crawl_result["sitemap_urls"])
-    orphan = [u for u in sm if u in crawled_ok and u not in inlinks and normalise(u) != normalise(crawl_result["start_url"])]
+    orphan = [u for u in sm if u in crawled_ok and u not in inlinks and normalise(u) != normalise(crawl_result["start_url"])
+              and (urlparse(u).path or "/") != "/"]
     for u in orphan[:50]:
         issues.append(issue("notice", "orphan", "In the sitemap but no internal links found to it in the crawl.", u))
 
