@@ -335,3 +335,53 @@ def test_persona_content_brand_name_is_not_an_answer():
     res = persona_content.build(cfg, pages)
     assert all(r["score"] <= 25 for r in res["rows"])
     assert res["summary"]["new_pages_needed"] == 2
+
+
+def test_price_needs_an_amount_and_whole_words():
+    assert magpie.alternatives("Find the price or cost of a GEO audit") == [
+        "Find the price of a GEO audit", "Find the cost of a GEO audit"]
+    pages = {
+        "/": '<html><head><title>Agency</title></head><body><a href="/geo">GEO audit strategy</a> '
+             '<a href="/contact">Contact</a></body></html>',
+        "/geo": "<html><head><title>GEO audit</title></head><body><h1>Generative engine optimisation strategy</h1>"
+                "<p>Our GEO audit strategy accelerates growth.</p></body></html>",
+        "/labs/magpie": "<html><head><title>Magpie | Labs</title></head><body><h1>What is Magpie?</h1>"
+                        "<p>Magpie tests AI agents on your site.</p></body></html>",
+        "/robots.txt": "User-agent: *\nAllow: /",
+    }
+    srv, url = _serve(pages)
+    pages["/sitemap.xml"] = ('<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                             f"<url><loc>{url}/labs/magpie</loc></url></urlset>")
+    try:
+        res = magpie.run(url, [{"goal": "Find the price or cost of a GEO audit"}, {"goal": "Find what Magpie is"}],
+                         max_steps=10)
+        pages["/geo"] = pages["/geo"].replace("growth.", "growth. Audits start at £4,500.")
+        priced = magpie.run(url, [{"goal": "Find the price or cost of a GEO audit"}])
+    finally:
+        srv.shutdown()
+    r = {x["goal"]: x for x in res["results"]}
+    assert not r["Find the price or cost of a GEO audit"]["success"]
+    assert r["Find what Magpie is"]["success"] and r["Find what Magpie is"]["answer_url"].endswith("/labs/magpie")
+    assert priced["results"][0]["success"] and priced["results"][0]["answer_url"].endswith("/geo")
+
+
+def test_topics_from_service_pages_not_blog_headings():
+    from geokit import prompts as pm
+    pages = [
+        {"url": "https://x.co/", "signals": {"title": "Acme | Search agency", "h1": ["Search agency"],
+                                            "headings": [(2, "Digital PR"), (2, "What we do")]}},
+        {"url": "https://x.co/services/technical-seo", "signals": {"title": "Technical SEO | Acme", "h1": ["Technical SEO"],
+                                                                  "headings": [(2, "Log file analysis")]}},
+        {"url": "https://x.co/blog/what-we-do-in-the-shadows", "signals": {
+            "title": "Max performance tips | Acme", "h1": ["Max performance"],
+            "headings": [(2, "Conclusion"), (2, "What you'll learn"), (2, "Is GEO replacing SEO?")]}},
+    ]
+    topics, questions = pm.site_signals(pages, ["Acme"])
+    names = {t for t, _ in topics}
+    assert {"search agency", "technical seo", "digital pr", "log file analysis"} <= names
+    assert not names & {"max performance", "conclusion", "what you'll learn", "what we do"}
+    assert "Is GEO replacing SEO?" in questions
+    texts = [t for t, _ in pm.templates("accessible websites for charities", "Acme", [], None)]
+    assert "how much do accessible websites for charities cost" in texts
+    assert not any("what is accessible websites" in t for t in texts)
+    assert "how do I choose an accessibility audit provider" in [t for t, _ in pm.templates("accessibility audit", "A", [], None)]

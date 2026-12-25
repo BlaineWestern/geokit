@@ -21,6 +21,7 @@ import re
 from collections import Counter
 
 import requests
+from urllib.parse import urlparse
 
 from .http import Http
 
@@ -39,7 +40,14 @@ culture details events explore faq faqs featured find follow frequently get go h
 insights jobs latest learn list menu more mission news newsletter next our partners people posts previous privacy
 process questions read recent related resources results search sector sectors see services share sign stories studies
 study subscribe team terms testimonials thank thanks touch updates us values view we what who why work works you
-your""".split())
+your conclusion introduction intro summary overview pagination takeaways key contents table chapter step
+steps tips ll ve re download watch listen do does did is are and the a an of to for in on with""".split())
+# Pages whose headings describe an article, not what the business sells.
+ARTICLE_PATH = re.compile(r"/(blog|news|insights?|posts?|articles?|resources|stories|press|podcasts?|events?|tag|"
+                          r"tags|category|categories|author|authors|page|guides?|learn|knowledge|ebooks?)(/|$)|/\d{4}/",
+                          re.I)
+SERVICE_PATH = re.compile(r"/(services?|what-we-do|solutions?|expertise|capabilities|offer|offers|work-with-us|"
+                          r"products?|pricing)(/|$)", re.I)
 
 
 def _clean_topic(t: str, brand_names: list[str]) -> str | None:
@@ -63,8 +71,16 @@ def site_signals(pages: list[dict], brand_names: list[str]) -> tuple[list[tuple[
     topics, questions = Counter(), []
     for p in pages:
         sig = p.get("signals") or {}
+        url = p.get("final_url") or p.get("url") or ""
+        path = urlparse(url).path or "/"
         parts = re.split(r"\s[|\-–—:]\s", sig.get("title") or "")
-        cands = parts + list(sig.get("h1") or []) + [h for lvl, h in (sig.get("headings") or []) if lvl == 2]
+        h2 = [h for lvl, h in (sig.get("headings") or []) if lvl == 2]
+        if ARTICLE_PATH.search(path):
+            # An article: its question headings are useful prompts; its other headings are not topics.
+            questions += [h.strip() for h in [*parts, *h2] if h and h.strip().endswith("?") and 3 <= len(h.split()) <= 16]
+            continue
+        # Service pages and the home page say what the business sells; elsewhere only titles and H1s count.
+        cands = parts + list(sig.get("h1") or []) + (h2 if path in ("", "/") or SERVICE_PATH.search(path) else [])
         seen = set()
         for c in cands:
             if c and c.strip().endswith("?") and 3 <= len(c.split()) <= 16:
@@ -98,16 +114,33 @@ def autocomplete(seed: str, http: Http | None = None, hl: str = "en-GB") -> list
         return []
 
 
+def is_plural(topic: str) -> bool:
+    """'accessible websites for charities' -> True (head noun 'websites'); 'technical seo' -> False."""
+    head = re.split(r"\s(?:for|in|with|on|of|to)\s", topic)[0].split()[-1]
+    return head.endswith("s") and not head.endswith(("ss", "is", "us", "ics", "seo"))
+
+
 def templates(topic: str, brand: str, competitors: list[str], location: str | None) -> list[tuple[str, str]]:
     loc = f" in {location}" if location else ""
-    out = [
-        (f"best {topic}{loc}", "discovery"),
-        (f"who are the top {topic} providers{loc}", "discovery"),
-        (f"how do I choose a {topic} provider", "discovery"),
-        (f"how much does {topic} cost{loc}", "problem"),
-        (f"what is {topic} and do I need it", "problem"),
-        (f"is {topic} worth it for a small business", "problem"),
-    ]
+    if is_plural(topic):
+        out = [
+            (f"best agencies for {topic}{loc}", "discovery"),
+            (f"who should I hire for {topic}{loc}", "discovery"),
+            (f"how do I choose a provider for {topic}", "discovery"),
+            (f"how much do {topic} cost{loc}", "problem"),
+            (f"what makes good {topic}", "problem"),
+            (f"are {topic} worth the investment for a small organisation", "problem"),
+        ]
+    else:
+        a = "an" if topic[:1] in "aeiou" else "a"
+        out = [
+            (f"best {topic}{loc}", "discovery"),
+            (f"who are the top {topic} providers{loc}", "discovery"),
+            (f"how do I choose {a} {topic} provider", "discovery"),
+            (f"how much does {topic} cost{loc}", "problem"),
+            (f"what is {topic} and do I need it", "problem"),
+            (f"is {topic} worth it for a small business", "problem"),
+        ]
     for c in competitors[:3]:
         out.append((f"{brand} vs {c} for {topic}", "comparison"))
     if competitors:

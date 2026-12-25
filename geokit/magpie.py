@@ -150,6 +150,23 @@ class Site:
                 self.rp = RobotFileParser()
                 self.rp.parse(r.text.splitlines())
         self.fetches = 0
+        self._map = None
+
+    def map_urls(self) -> list[str]:
+        """Page URLs from llms.txt and the XML sitemap (same site only)."""
+        if self._map is None:
+            urls = []
+            ll = self.http.get(origin(self.start) + "/llms.txt")
+            if ll.ok and ll.text:
+                urls += re.findall(r"\((https?://[^)\s]+)\)", ll.text)
+            try:
+                from .audit import load_sitemap_urls
+                r = self.http.get(origin(self.start) + "/robots.txt")
+                urls += load_sitemap_urls(self.http, self.start, r.text if r.ok else "")[1]
+            except Exception:  # noqa: BLE001
+                pass
+            self._map = [u for u in dict.fromkeys(urls) if same_site(u, self.start)][:2000]
+        return self._map
 
     def view(self, url: str) -> View:
         url = normalise(url, self.start)
@@ -216,40 +233,65 @@ def found(expect: list[str], text: str) -> bool:
 GOAL_STOP = set("find out see look show tell me us about details information info any some does offer offers "
                 "provide provides list".split())
 SYNONYMS = {
-    "price": {"price", "prices", "pricing", "cost", "costs", "fee", "fees", "£", "$", "€", "rate", "rates", "budget"},
+    "price": {"price", "prices", "pricing", "cost", "costs", "fee", "fees", "£", "$", "€", "budget"},
+    "cost": {"price", "prices", "pricing", "cost", "costs", "fee", "fees", "£", "$", "€", "budget"},
     "contact": {"contact", "email", "phone", "call", "enquiry", "enquiries", "touch", "hello"},
     "services": {"services", "service", "what we do", "offer", "expertise", "capabilities"},
     "case": {"case", "study", "studies", "work", "projects", "project", "portfolio", "clients"},
     "who": {"team", "founder", "founders", "about", "people", "director", "studio"},
     "runs": {"team", "founder", "founders", "director", "lead", "led"},
     "owns": {"founder", "owner", "director", "team"},
+    "project": {"project", "projects", "work", "portfolio", "case study", "case studies"},
 }
 
 
 def _expand(w: str) -> set[str]:
-    return SYNONYMS.get(w, set()) | {w, w.rstrip("s")}
+    return SYNONYMS.get(w, set()) | {w, w.rstrip("s"), w + "s"}
+
+
+PRICE_WORDS = {"price", "prices", "pricing", "cost", "costs", "fee", "fees", "charge", "charges", "rate", "rates"}
+AMOUNT = re.compile(r"[£$€]\s?\d|\b\d[\d,.]*\s?(gbp|usd|eur|pounds|k\b)|\bper (hour|day|month|year)\b", re.I)
+
+
+def alternatives(goal: str) -> list[str]:
+    """'Find the price or cost of a GEO audit' -> 'Find the price of a GEO audit', 'Find the cost of a GEO audit'.
+    Only the words either side of 'or' are swapped; the rest of the goal stays."""
+    toks_ = goal.split()
+    for i, w in enumerate(toks_):
+        if w.lower() == "or" and 0 < i < len(toks_) - 1:
+            left = toks_[:i] + toks_[i + 2:]
+            right = toks_[:i - 1] + toks_[i + 1:]
+            return alternatives(" ".join(left)) + alternatives(" ".join(right))
+    return [goal]
+
+
+def has_word(text: str, w: str) -> bool:
+    if not re.match(r"^[a-z0-9 ]+$", w):          # currency signs and the like: plain substring
+        return w in text
+    return re.search(rf"\b{re.escape(w)}\b", text) is not None
 
 
 def answer_score(goal: str, v: View, ignore: set[str] = frozenset()) -> float:
     """0-1: how well a page answers a find goal with no expected words. Each content word of the goal
-    (or a synonym) must appear in the page; words in the title or a heading count fully, in the body half."""
-    if re.search(r"\bor\b", goal):                      # "a case study or past project": any alternative will do
-        return max(_answer_score(a, v, ignore) for a in re.split(r"\bor\b", goal))
-    return _answer_score(goal, v, ignore)
+    (or a synonym) must appear in the page as a whole word; in the title or a heading it counts fully,
+    in the body half. A price question also needs an actual amount on the page."""
+    return max(_answer_score(a, v, ignore) for a in alternatives(goal))
 
 
 def _answer_score(goal: str, v: View, ignore: set[str] = frozenset()) -> float:
     terms = [w for w in words(goal) if w not in GOAL_STOP and w not in ignore]
     if not terms or not v.text or (v.status or 0) >= 400:
         return 0.0
+    if set(terms) & PRICE_WORDS and not AMOUNT.search(v.text):
+        return 0.0
     head = (v.title + " " + " ".join(v.headings) + " " + v.url.replace("-", " ").replace("/", " ")).lower()
     body = v.text.lower()
     got = 0.0
     for t in terms:
         syn = _expand(t)
-        if any(x in head for x in syn):
+        if any(has_word(head, x) for x in syn):
             got += 1
-        elif any(x in body for x in syn):
+        elif any(has_word(body, x) for x in syn):
             got += 0.5
     return got / len(terms)
 
@@ -283,6 +325,7 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
     brand = words(urlparse(site.start).hostname.removeprefix("www.").split(".")[0]) if urlparse(site.start).hostname else set()
     contact_goal = kind == "action" and bool(words(goal) & SYNONYMS["contact"]) or bool(words(goal) & {"email", "phone"})
     best_find = (0.0, None, 0)
+    sitemap_added = False
     t0 = time.monotonic()
     while frontier and len(steps) < max_steps:
         frontier.sort(key=lambda x: (x[0], x[1]))
@@ -324,6 +367,16 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
                 lw = words(text) | words(urlparse(link).path.replace("-", " ").replace("/", " "))
                 score = len(g & lw) + (0.5 if any(x in lw for x in ("contact", "book", "pricing", "prices")) and kind == "action" else 0)
                 frontier.append((-score, depth + 1, link, text))
+        # Nothing linked from here matches the task: look at the sitemap's URLs, as an agent reading
+        # sitemap.xml or llms.txt would.
+        if not sitemap_added and (not frontier or max(-f[0] for f in frontier) == 0):
+            sitemap_added = True
+            for link in site.map_urls():
+                if page_key(link) not in seen:
+                    lw = words(urlparse(link).path.replace("-", " ").replace("/", " "))
+                    sc_ = len(g & lw)
+                    if sc_:
+                        frontier.append((-sc_, depth + 1, link, "sitemap"))
         if contact_goal and v.contacts:
             kinds_ = sorted({k for k, _ in v.contacts})
             return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
@@ -487,6 +540,12 @@ def claude_agent(site: Site, task: dict, max_steps: int = 15, model: str | None 
     expect = task.get("expect") or []
     if kind == "find" and expect:
         ok = found(expect, final["answer"])                 # the agent's claim is checked, not trusted
+    elif kind == "find" and ok:
+        # No expected words: the answer must at least be on a page the agent read, and a price needs an amount.
+        read = " ".join(site.cache[k].text for k in site.cache).lower()
+        amount = AMOUNT.search(final["answer"] or "")
+        if set(words(task["goal"])) & PRICE_WORDS and not (amount and amount.group(0).lower() in read):
+            ok, final["answer"] = False, "No price amount found on the pages read. " + (final["answer"] or "")
     if kind == "action":
         fills = [s for s in steps if s["action"] == "fill_form"]
         ok = bool(fills) and fills[-1]["result"]["ok"] and final["success"]
