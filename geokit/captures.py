@@ -338,7 +338,14 @@ IMG_SRC = re.compile(r"<(?:img|source)\b[^>]*?\s(?:src|srcset)\s*=\s*[\"']([^\"'
 LAZY_SRC = re.compile(r"\sdata-(?:lazy-)?(?:src|srcset|original|bg)\s*=\s*[\"']([^\"']+)[\"']", re.I)
 CSS_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", re.I)
 CSS_IMPORT = re.compile(r"@import\s+(?:url\()?['\"]?([^'\")\s;]+)", re.I)
-ASSET_TYPES = ("text/css", "image/", "font/", "application/font", "application/x-font", "application/vnd.ms-fontobject")
+ASSET_TYPES = ("text/css", "image/", "font/", "application/font", "application/x-font", "application/vnd.ms-fontobject",
+               "application/javascript", "text/javascript", "application/x-javascript", "application/ecmascript")
+SCRIPT_SRC = re.compile(r"<script\b[^>]*?\ssrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
+# analytics, ads and chat widgets: not needed to draw the page, and replaying them would only send beacons
+TRACKERS = re.compile(r"googletagmanager|google-analytics|googleadservices|doubleclick|facebook\.net|connect\.facebook|"
+                      r"hotjar|clarity\.ms|snap\.licdn|linkedin\.com/(?:px|insight)|hs-scripts|hs-analytics|hubspot|"
+                      r"intercom|drift\.com|segment\.(?:com|io)|tiktok|twitter\.com/i/|ads-twitter|bing\.com/bat|"
+                      r"plausible|matomo|cookiebot|onetrust|cookielaw|usercentrics|recaptcha|gstatic\.com/recaptcha", re.I)
 
 
 def asset_urls(html: str, base: str) -> list[str]:
@@ -356,6 +363,10 @@ def asset_urls(html: str, base: str) -> list[str]:
         first = htmllib.unescape(v).split(",")[0].strip().split(" ")[0]
         if first and not first.startswith("data:"):
             out.append(urljoin(base, first))
+    for v in SCRIPT_SRC.findall(html or ""):
+        u = urljoin(base, htmllib.unescape(v))
+        if not TRACKERS.search(u):
+            out.append(u)
     for v in CSS_URL.findall(" ".join(re.findall(r"<style\b[^>]*>(.*?)</style>", html or "", re.I | re.S)) +
                              " ".join(re.findall(r"style\s*=\s*\"([^\"]*)\"", html or "", re.I))):
         if not v.startswith("data:"):
@@ -364,50 +375,72 @@ def asset_urls(html: str, base: str) -> list[str]:
 
 
 _throttle_lock = threading.Lock()
-_next_fetch = [0.0]
+_next_fetch: dict[str, float] = {}
 
 
-def _throttle(gap: float):
-    """One timer shared by every crawl worker, so --delay 1 means one asset request a second overall."""
+def _throttle(gap: float, key: str = ""):
+    """One timer per host shared by every crawl worker, so --delay 1 means one request a second to the
+    site overall, while its CDNs (other hosts) are spaced by their own, shorter gap."""
     import time as _t
     with _throttle_lock:
         now = _t.monotonic()
-        at = max(now, _next_fetch[0])
-        _next_fetch[0] = at + gap
+        at = max(now, _next_fetch.get(key, 0.0))
+        _next_fetch[key] = at + gap
     if at > now:
         _t.sleep(at - now)
 
 
+ASSET_WORKERS = 4
+
+
 def save_assets(store: "Store", page_url: str, html: str, session, user_agent: str, limit: int = 300,
-                timeout: float = 15.0, delay: float = 0.0) -> int:
-    """Fetch and save a page's stylesheets, images and fonts (and what its CSS pulls in, one level), so a
-    snapshot can be shown as it looked. Each asset is fetched at most once every 12 hours."""
-    queue, seen, n = asset_urls(html, page_url), set(), 0
-    while queue and n < limit:
-        u = queue.pop(0)
-        if u in seen:
-            continue
-        seen.add(u)
-        if store.has_asset(u):
-            continue
-        _throttle(max(delay, 0.1))          # polite: the scan's --delay applies, and never more than 10 a second
+                timeout: float = 15.0, delay: float = 0.0, workers: int = ASSET_WORKERS) -> int:
+    """Fetch and save a page's stylesheets, scripts, images and fonts (and what its CSS pulls in), so a
+    snapshot can be shown as it looked. Each asset is fetched at most once every 12 hours. Several are
+    fetched at once; the scan's --delay spaces requests to the site's own host, other hosts (CDNs) get
+    at most 10 requests a second each."""
+    from concurrent.futures import ThreadPoolExecutor
+    site = host_of(page_url)
+    seen: set[str] = set()
+    count = [0]
+    lock = threading.Lock()
+
+    def one(u: str) -> list[str]:
+        with lock:
+            if count[0] >= limit:
+                return []
+        h = host_of(u)
+        _throttle(max(delay, 0.1) if h == site else 0.1, h)
         try:
             r = session.get(u, headers={"User-Agent": user_agent}, timeout=timeout, stream=True)
             raw = r.raw.read(MAX_BODY + 1, decode_content=True)
             r.close()
         except Exception:  # noqa: BLE001
-            continue
+            return []
         ct = r.headers.get("content-type", "").lower()
-        if not ct.startswith(ASSET_TYPES) and not re.search(r"\.(css|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf|ico)(\?|$)", u, re.I):
-            continue
+        if not ct.startswith(ASSET_TYPES) and not re.search(
+                r"\.(css|m?js|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf|ico)(\?|$)", u, re.I):
+            return []
         store.add(url=u, final_url=r.url, status=r.status_code, headers={k.lower(): v for k, v in r.headers.items()},
                   body=raw[:MAX_BODY], user_agent=user_agent, source="asset")
-        n += 1
+        with lock:
+            count[0] += 1
         if "css" in ct and r.status_code < 400:
             css = decode(raw, ct)
-            queue += [urljoin(r.url, x) for x in CSS_URL.findall(css) + CSS_IMPORT.findall(css)
-                      if not x.startswith("data:")]
-    return n
+            return [urljoin(r.url, x) for x in CSS_URL.findall(css) + CSS_IMPORT.findall(css) if not x.startswith("data:")]
+        return []
+
+    wave = asset_urls(html, page_url)
+    with ThreadPoolExecutor(max(1, workers)) as pool:
+        while wave and count[0] < limit:
+            todo = []
+            for u in wave:
+                if u not in seen:
+                    seen.add(u)
+                    if not store.has_asset(u):
+                        todo.append(u)
+            wave = [x for found in pool.map(one, todo[:max(0, limit - count[0]) or 0]) for x in found]
+    return count[0]
 
 
 def rewrite_css(css: str, base: str, asset_for) -> str:
@@ -467,12 +500,24 @@ def unlazy(html: str) -> str:
     return re.sub(r"<(?:img|source|iframe)\b[^>]*>", fix, html, flags=re.I | re.S)
 
 
-OFFLINE_CSP = ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
-               'style-src \'unsafe-inline\'; img-src data:; form-action \'none\'">')
+def _reveal_tag() -> tuple[str, str]:
+    import base64
+    code = "addEventListener('load',function(){try{(" + REVEAL_JS + ")()}catch(e){}});"
+    return "<script>" + code + "</script>", "'sha256-" + base64.b64encode(hashlib.sha256(code.encode()).digest()).decode() + "'"
+
+
+def reveal_hash() -> str:
+    """CSP source for the one script saved pages may run: geokit's own layout fix."""
+    return _reveal_tag()[1]
+
+
+def offline_csp() -> str:
+    return ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+            f'style-src \'unsafe-inline\'; img-src data:; script-src {reveal_hash()}; form-action \'none\'">')
 
 
 def safe_html(html: str, url: str, link_for=None, banner: str | None = None, live_assets: bool = False,
-              asset_for=None) -> str:
+              asset_for=None, reveal_script: bool = True) -> str:
     """A captured page made safe to open: scripts and on* handlers removed, links that point at another
     captured page rewritten by `link_for(abs_url)`, others made absolute (they open the live site).
     Stylesheets and images were not captured, so by default they are blocked (a page from last month
@@ -516,8 +561,13 @@ def safe_html(html: str, url: str, link_for=None, banner: str | None = None, liv
             htmllib.unescape(m.group(2)), url, asset_for).replace("'", '"') + m.group(3), h, flags=re.I)
     h = re.sub(r"\sloading\s*=\s*[\"']?lazy[\"']?", "", h, flags=re.I)   # nothing scrolls a saved copy into view
     if not live_assets and not asset_for:
-        h = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + OFFLINE_CSP, h, count=1, flags=re.I) \
-            if re.search(r"<head\b", h, re.I) else OFFLINE_CSP + h
+        csp = offline_csp()
+        h = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + csp, h, count=1, flags=re.I) \
+            if re.search(r"<head\b", h, re.I) else csp + h
+    if reveal_script:      # carousels laid out as they were (one wide photo slide, cards three across...)
+        tag = _reveal_tag()[0]
+        h = re.sub(r"(</body\s*>)", lambda m: tag + m.group(1), h, count=1, flags=re.I) \
+            if re.search(r"</body\s*>", h, re.I) else h + tag
     if banner:
         banner += (" · styles and images load from the live site today" if live_assets else
                    " · styles and images from the saved copies" if asset_for else
@@ -530,7 +580,7 @@ def safe_html(html: str, url: str, link_for=None, banner: str | None = None, liv
 
 
 def export(store: Store, host: str, out_dir: str | Path, at: str | None = None, screenshots: bool = False,
-           max_screens: int = 40, live_assets: bool = False) -> dict:
+           max_screens: int = 40, live_assets: bool = False, scripts: bool = True) -> dict:
     """Write a browsable offline copy of a snapshot: index.html, one file per page, manifest.json and,
     with screenshots, a PNG per page rendered from the saved HTML with the network blocked."""
     snap = store.snapshot(host, at)
@@ -573,7 +623,7 @@ def export(store: Store, host: str, out_dir: str | Path, at: str | None = None, 
                       asset_for=None if live_assets or not has_assets else asset_file), "utf-8")
     shots, parts = {}, {}
     if screenshots:
-        shots = render_screens(store, snap, out, limit=max_screens)
+        shots = render_screens(store, snap, out, limit=max_screens, scripts=scripts)
         pj = out / "screens" / "parts.json"
         parts = json.loads(pj.read_text()) if pj.exists() else {}
     rows = "".join(
@@ -603,7 +653,7 @@ def export(store: Store, host: str, out_dir: str | Path, at: str | None = None, 
             "assets": sum(1 for v in files.values() if v)}
 
 
-REVEAL_JS = """() => { for (const el of document.querySelectorAll('body *')) {
+REVEAL_JS = """(slides = true) => { for (const el of document.querySelectorAll('body *')) {
   const cs = getComputedStyle(el);
   if (cs.position === 'fixed' || cs.display === 'none' || el.closest('[role=dialog],[aria-modal=true]')) continue;
   const r = el.getBoundingClientRect();
@@ -617,6 +667,7 @@ REVEAL_JS = """() => { for (const el of document.querySelectorAll('body *')) {
     el.style.setProperty('visibility', 'visible', 'important');   // carousels waiting for their script
   }
 }
+if (!slides) return;
 // slides per view: the carousel's own settings when the page has them, else one wide slide when text sits on
 // a photo (hero and case-study sliders), else the stylesheet default (three cards, six logos)
 const ROOTS = '.splide,.swiper,.swiper-container,.slick-slider,.glide,.owl-carousel';
@@ -654,27 +705,61 @@ for (const root of document.querySelectorAll(ROOTS)) {
   }
 } }"""
 
+# replaying a page's own scripts: consent pop-ups would cover the shot (they're absent from the live
+# comparison once dismissed), so they're hidden
+CONSENT_CSS = ("<style>#onetrust-consent-sdk,#CybotCookiebotDialog,#usercentrics-root,.cky-consent-container,"
+               "#cookie-law-info-bar,.cc-window,#cookiescript_injected,.osano-cm-window,#hs-eu-cookie-confirmation,"
+               "#moove_gdpr_cookie_info_bar,.cmplz-cookiebanner,#termly-code-snippet-support,"
+               "[id*=cookie-banner],[class*=cookie-banner],[id*=cookie-consent],[class*=cookie-consent],"
+               "[id*=cookie-notice],[class*=cookie-notice]{display:none!important}</style>")
+
+# scroll the whole page so scroll-triggered effects and lazy images run, then back to the top
+SCROLL_JS = """async () => { const step = innerHeight * 0.8;
+  for (let y = 0; y < document.documentElement.scrollHeight && y < 120000; y += step) {
+    scrollTo(0, y); await new Promise(r => setTimeout(r, 60)); }
+  scrollTo(0, 0); await new Promise(r => setTimeout(r, 400)); }"""
+
+
+def replay_html(html: str) -> str:
+    """The captured page as it was, its own scripts included, for screenshots in a browser whose every
+    request is answered from the database (or refused). Only redirects and consent pop-ups are removed."""
+    h = unlazy(html or "")
+    h = re.sub(r"<meta[^>]+http-equiv\s*=\s*[\"']?refresh[^>]*>", "", h, flags=re.I)
+    h = re.sub(r"<script\b[^>]*?\ssrc\s*=\s*[\"']([^\"']+)[\"'][^>]*>\s*</script\s*>",
+               lambda m: "" if TRACKERS.search(m.group(1)) else m.group(0), h, flags=re.I)
+    h = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + CONSENT_CSS, h, count=1, flags=re.I) \
+        if re.search(r"<head\b", h, re.I) else CONSENT_CSS + h
+    return h
+
+
 WAIT_IMAGES_JS = """() => Promise.race([
   Promise.all([...document.images].map(i => i.complete ? i.decode().catch(() => 0)
     : new Promise(r => { i.onload = i.onerror = r; }))).then(() => document.fonts ? document.fonts.ready : 0),
   new Promise(r => setTimeout(r, 15000))])"""
 
 
+def _has_saved_scripts(store: Store, html: str, url: str) -> bool:
+    srcs = [urljoin(url, htmllib.unescape(v)) for v in SCRIPT_SRC.findall(html or "")]
+    srcs = [u for u in srcs if not TRACKERS.search(u)]
+    return bool(srcs) and sum(1 for u in srcs if store.asset(u)) >= max(1, len(srcs) // 2)
+
+
 def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: int = 1280,
-                   height: int = 800, max_height: int = 15000, max_total: int = 120000) -> dict:
-    """PNG of each saved page, rendered from the database with the network blocked: styles, images and
-    fonts come from the saved copies (when capture saved them) as they were at the snapshot time."""
+                   height: int = 800, max_height: int = 15000, max_total: int = 120000,
+                   scripts: bool = True) -> dict:
+    """PNG of each saved page, rendered from the database with the network blocked: styles, images,
+    fonts and (with scripts, when capture saved them) the page's own scripts come from the saved copies
+    as they were at the snapshot time, so carousels, logo rows and effects lay out as on the live site.
+    A page whose scripts weren't saved, or whose replay breaks, is drawn from the script-free copy."""
     from playwright.sync_api import sync_playwright
     from .render import browser_kw
     (out / "screens").mkdir(parents=True, exist_ok=True)
-    shots, parts = {}, {}
+    shots, parts, modes = {}, {}, {}
     html_pages = [p for p in snap["pages"] if p["sha"] and "html" in (p["content_type"] or "")][:limit]
     if not html_pages:
         return shots
     with sync_playwright() as pw:
         b = pw.chromium.launch(**browser_kw())
-        # the page's own scripts are stripped; JS stays on only to un-hide text that waits for scroll events
-        ctx = b.new_context(viewport={"width": width, "height": height})
         at = snap.get("at")
 
         def from_db(route):
@@ -683,40 +768,72 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                 route.fulfill(status=200, body=a["data"], headers={"content-type": a["content_type"] or ""})
             else:
                 route.abort()
-        ctx.route("**/*", from_db)
-        page = ctx.new_page()
-        for i, p in enumerate(html_pages):
-            name = f"screens/{i:04d}.png"
+
+        def draw(p, raw_html: str, replay: bool):
+            # a fresh context per page: replayed scripts can't leak state (storage, timers) into the next
+            ctx = b.new_context(viewport={"width": width, "height": height}, service_workers="block")
             try:
+                ctx.route("**/*", from_db)
+                page = ctx.new_page()
+                body = (replay_html(raw_html) if replay else
+                        safe_html(raw_html, p["url"], live_assets=True, reveal_script=False)).encode("utf-8")
                 # the page is served at its own address (from the database) so relative links resolve
-                body = safe_html(store.body(p["sha"], p["content_type"]), p["url"], live_assets=True)
-                def serve(route, _b=body.encode("utf-8")):
-                    route.fulfill(status=200, body=_b, headers={"content-type": "text/html; charset=utf-8"})
-                page.route(p["url"], lambda route: serve(route))
+                page.route(p["url"], lambda route: route.fulfill(
+                    status=200, body=body, headers={"content-type": "text/html; charset=utf-8"}))
                 page.goto(p["url"], wait_until="load", timeout=20000)
                 page.unroute(p["url"])
-                page.evaluate(REVEAL_JS)
+                if replay:
+                    page.wait_for_timeout(800)          # let the page's scripts set up carousels and effects
+                    page.evaluate(SCROLL_JS)
+                    page.evaluate(REVEAL_JS, False)     # anything still waiting to fade in
+                    text = page.evaluate("() => (document.body && document.body.innerText || '').length")
+                    if text < 0.5 * len(_text(raw_html)):
+                        raise RuntimeError("replay lost the page's text")
+                else:
+                    page.evaluate(REVEAL_JS)
                 page.evaluate("() => document.querySelectorAll('img').forEach(i => i.decoding = 'sync')")
-                page.evaluate(WAIT_IMAGES_JS)       # every image (and font) drawn before the shot
+                page.evaluate(WAIT_IMAGES_JS)           # every image (and font) drawn before the shot
                 page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 page.wait_for_timeout(300)
                 full = page.evaluate("Math.min(document.documentElement.scrollHeight, %d)" % max_total)
                 # very long pages are split into parts of at most max_height each: 0000.png, 0000-2.png, ...
-                y, part = 0, 1
+                files, y, part = [], 0, 1
                 while y < max(height, full):
                     h = min(max_height, max(height, full) - y)
-                    pname = name if part == 1 else name.replace(".png", f"-{part}.png")
-                    page.screenshot(path=str(out / pname), full_page=True,
-                                    clip={"x": 0, "y": y, "width": width, "height": h})
-                    if part > 1:
-                        parts.setdefault(p["key"], [name]).append(pname)
+                    files.append((y, h, part))
                     y, part = y + h, part + 1
-                shots[p["key"]] = name
-            except Exception:  # noqa: BLE001 - one bad page shouldn't stop the rest
-                continue
+                return page, ctx, files
+            except Exception:
+                ctx.close()
+                raise
+
+        for i, p in enumerate(html_pages):
+            name = f"screens/{i:04d}.png"
+            raw_html = store.body(p["sha"], p["content_type"])
+            tries = [True, False] if scripts and _has_saved_scripts(store, raw_html, p["url"]) else [False]
+            for replay in tries:
+                try:
+                    page, ctx, files = draw(p, raw_html, replay)
+                except Exception:  # noqa: BLE001 - fall back, or skip this page; one bad page shouldn't stop the rest
+                    continue
+                try:
+                    for y, h, part in files:
+                        pname = name if part == 1 else name.replace(".png", f"-{part}.png")
+                        page.screenshot(path=str(out / pname), full_page=True, animations="disabled",
+                                        clip={"x": 0, "y": y, "width": width, "height": h})
+                        if part > 1:
+                            parts.setdefault(p["key"], [name]).append(pname)
+                    shots[p["key"]] = name
+                    modes[p["key"]] = "scripts" if replay else "static"
+                    break
+                except Exception:  # noqa: BLE001
+                    parts.pop(p["key"], None)
+                finally:
+                    ctx.close()
         b.close()
     if parts:
         (out / "screens" / "parts.json").write_text(json.dumps(parts, indent=1))
+    (out / "screens" / "modes.json").write_text(json.dumps(modes, indent=1))
     return shots
 
 

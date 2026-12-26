@@ -704,8 +704,10 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             raise HTTPException(400, "Bad host")
         return h
 
-    VIEW_CSP = ("sandbox; default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                "font-src 'self' data:; form-action 'none'; frame-ancestors 'self'")
+    # the saved page's own scripts are stripped; the only script allowed is geokit's layout fix, by hash
+    VIEW_CSP = ("sandbox allow-scripts; default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                f"font-src 'self' data:; script-src {capmod.reveal_hash()}; connect-src 'none'; form-action 'none'; "
+                "frame-ancestors 'self'")
 
     @app.get("/api/captures")
     def capture_sites():
@@ -836,8 +838,9 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
         html = capmod.safe_html(c["body"], c["final_url"], link_for, banner, live_assets,
                                 asset_for=asset_for if saved and not live_assets else None)
         csp = VIEW_CSP if not live_assets else (
-            "sandbox; default-src 'none'; style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: https: http:; "
-            "font-src 'self' https: http: data:; form-action 'none'; frame-ancestors 'self'")
+            "sandbox allow-scripts; default-src 'none'; style-src 'self' 'unsafe-inline' https: http:; "
+            "img-src 'self' data: https: http:; font-src 'self' https: http: data:; "
+            f"script-src {capmod.reveal_hash()}; connect-src 'none'; form-action 'none'; frame-ancestors 'self'")
         return Response(html, media_type="text/html; charset=utf-8",
                         headers={"Content-Security-Policy": csp, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer"})
