@@ -363,7 +363,22 @@ def asset_urls(html: str, base: str) -> list[str]:
     return list(dict.fromkeys(u for u in out if u.startswith(("http://", "https://"))))
 
 
-def save_assets(store: "Store", page_url: str, html: str, session, user_agent: str, limit: int = 80,
+_throttle_lock = threading.Lock()
+_next_fetch = [0.0]
+
+
+def _throttle(gap: float):
+    """One timer shared by every crawl worker, so --delay 1 means one asset request a second overall."""
+    import time as _t
+    with _throttle_lock:
+        now = _t.monotonic()
+        at = max(now, _next_fetch[0])
+        _next_fetch[0] = at + gap
+    if at > now:
+        _t.sleep(at - now)
+
+
+def save_assets(store: "Store", page_url: str, html: str, session, user_agent: str, limit: int = 300,
                 timeout: float = 15.0, delay: float = 0.0) -> int:
     """Fetch and save a page's stylesheets, images and fonts (and what its CSS pulls in, one level), so a
     snapshot can be shown as it looked. Each asset is fetched at most once every 12 hours."""
@@ -375,8 +390,7 @@ def save_assets(store: "Store", page_url: str, html: str, session, user_agent: s
         seen.add(u)
         if store.has_asset(u):
             continue
-        import time as _t
-        _t.sleep(max(delay, 0.1))           # polite: the scan's --delay applies, and never more than 10 a second
+        _throttle(max(delay, 0.1))          # polite: the scan's --delay applies, and never more than 10 a second
         try:
             r = session.get(u, headers={"User-Agent": user_agent}, timeout=timeout, stream=True)
             raw = r.raw.read(MAX_BODY + 1, decode_content=True)
@@ -479,6 +493,11 @@ def safe_html(html: str, url: str, link_for=None, banner: str | None = None, liv
     if asset_for and not live_assets:
         h = re.sub(r"(<style\b[^>]*>)(.*?)(</style>)", lambda m: m.group(1) + rewrite_css(m.group(2), url, asset_for)
                    + m.group(3), h, flags=re.I | re.S)
+        h = re.sub(r'(\sstyle\s*=\s*")([^"]*)(")', lambda m: m.group(1) + rewrite_css(
+            htmllib.unescape(m.group(2)), url, asset_for).replace('"', "'") + m.group(3), h, flags=re.I)
+        h = re.sub(r"(\sstyle\s*=\s*')([^']*)(')", lambda m: m.group(1) + rewrite_css(
+            htmllib.unescape(m.group(2)), url, asset_for).replace("'", '"') + m.group(3), h, flags=re.I)
+    h = re.sub(r"\sloading\s*=\s*[\"']?lazy[\"']?", "", h, flags=re.I)   # nothing scrolls a saved copy into view
     if not live_assets and not asset_for:
         h = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + OFFLINE_CSP, h, count=1, flags=re.I) \
             if re.search(r"<head\b", h, re.I) else OFFLINE_CSP + h
@@ -565,15 +584,24 @@ def export(store: Store, host: str, out_dir: str | Path, at: str | None = None, 
 
 REVEAL_JS = """() => { for (const el of document.querySelectorAll('body *')) {
   const cs = getComputedStyle(el);
-  if (cs.position === 'fixed' || cs.display === 'none') continue;
-  if (parseFloat(cs.opacity) < 0.05 && (el.innerText || '').trim().length > 20) {
+  if (cs.position === 'fixed' || cs.display === 'none' || el.closest('[role=dialog],[aria-modal=true]')) continue;
+  const r = el.getBoundingClientRect();
+  if (parseFloat(cs.opacity) < 0.05 && r.width > 0 && r.height > 0 &&
+      ((el.innerText || '').trim().length > 20 || el.matches('img,svg,picture,video') ||
+       el.querySelector('img,svg,picture,video') || cs.backgroundImage !== 'none')) {
     el.style.setProperty('opacity', '1', 'important'); el.style.setProperty('transform', 'none', 'important');
+    el.style.setProperty('visibility', 'visible', 'important');
   }
 } }"""
 
+WAIT_IMAGES_JS = """() => Promise.race([
+  Promise.all([...document.images].map(i => i.complete ? i.decode().catch(() => 0)
+    : new Promise(r => { i.onload = i.onerror = r; }))).then(() => document.fonts ? document.fonts.ready : 0),
+  new Promise(r => setTimeout(r, 15000))])"""
+
 
 def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: int = 1280,
-                   height: int = 800, max_height: int = 8000) -> dict:
+                   height: int = 800, max_height: int = 20000) -> dict:
     """PNG of each saved page, rendered from the database with the network blocked: styles, images and
     fonts come from the saved copies (when capture saved them) as they were at the snapshot time."""
     from playwright.sync_api import sync_playwright
@@ -608,6 +636,8 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                 page.goto(p["url"], wait_until="load", timeout=20000)
                 page.unroute(p["url"])
                 page.evaluate(REVEAL_JS)
+                page.evaluate(WAIT_IMAGES_JS)       # every image (and font) drawn before the shot
+                page.wait_for_timeout(150)
                 full = page.evaluate("Math.min(document.documentElement.scrollHeight, %d)" % max_height)
                 page.screenshot(path=str(out / name), full_page=True,
                                 clip={"x": 0, "y": 0, "width": width, "height": max(height, full)})

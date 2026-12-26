@@ -157,3 +157,11 @@ def test_live_check_fixes(store, tmp_path):
               headers={"content-type": "text/html"})
     other.close()
     srv.shutdown()
+
+
+def test_second_live_check_fixes():
+    html = ('<html><head></head><body><div style="background-image: url(/bg.svg)">x</div>'
+            '<img src="/a.png" loading="lazy"></body></html>')
+    out = captures.safe_html(html, "https://s.test/", asset_for=lambda u: "../assets/" + u.rsplit("/", 1)[-1])
+    assert "../assets/bg.svg" in out
+    assert "s.test/bg.svg" not in out and "loading" not in out
