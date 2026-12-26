@@ -37,7 +37,8 @@ def _site(pages):
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEOKIT_CAPTURE_BROWSER", "0")     # the browser step has its own test
     st = captures.start(tmp_path / "c.db", assets=True)
     yield st
     captures.stop()
@@ -190,7 +191,7 @@ def test_photo_slider_one_slide_wide():
         b = pw.chromium.launch(**browser_kw())
         pg = b.new_page(viewport={"width": 1200, "height": 800})
         pg.set_content(page_html)
-        pg.evaluate(captures.REVEAL_JS)
+        pg.evaluate(captures.REVEAL_JS, True)
         widths = pg.evaluate("() => [...document.querySelectorAll('.splide')].map("
                              "r => r.querySelector('.splide__slide').getBoundingClientRect().width)")
         b.close()
@@ -246,4 +247,51 @@ def test_screenshots_replay_the_pages_own_scripts(store, tmp_path):
     r = captures.export(store, "127.0.0.1", tmp_path / "e", screenshots=True)
     modes = json.loads((tmp_path / "e" / "screens" / "modes.json").read_text())
     assert r["screenshots"] == 2
-    assert sorted(modes.values()) == ["scripts", "static"]          # replayed where scripts were saved
+    assert sorted(m["mode"] for m in modes.values()) == ["scripts", "static"]   # replayed where scripts were saved
+    assert "1 of 1 script files weren't saved" in json.dumps(modes)              # and says why not
+
+
+@pytest.mark.skipif(not __import__("geokit.render", fromlist=["x"]).browser_available(), reason="needs Chrome")
+def test_browser_capture_then_replay_without_blank_sections(tmp_path, monkeypatch):
+    """What scripts load later is saved at capture time; sections that fade out again stay visible;
+    script-free shots still lay sliders out; rendering never leaves the database."""
+    pytest.importorskip("playwright.sync_api")
+    monkeypatch.setenv("GEOKIT_CAPTURE_BROWSER", "1")
+    words = " ".join(["Section words that a visitor reads"] * 4)
+    pages = {
+        "/": '<html><head><title>Home</title><script src="/app.js"></script></head><body>'
+             + "".join(f'<section class=fx style="height:600px">{words} {i}</section>' for i in range(4))
+             + '<div id=late></div><img srcset="/pic-640x360.svg 640w, /pic-1280x720.svg 1280w" sizes="100vw">'
+             '<link rel=preconnect href="https://www.youtube.com"></body></html>',
+        # fades every section out at the top of the page (as scroll libraries do), loads more later
+        "/app.js": "addEventListener('scroll',()=>{for(const s of document.querySelectorAll('.fx'))"
+                   "s.style.opacity=scrollY>5?'1':'0'});"
+                   "for(const s of document.querySelectorAll('.fx'))s.style.opacity='0';"
+                   "const x=document.createElement('script');x.src='/more.js';document.head.appendChild(x);",
+        "/more.js": "fetch('/api/data.json').then(r=>r.json()).then(d=>{document.getElementById('late').textContent=d.t})",
+        "/api/data.json": '{"t":"loaded later by a script"}',
+        "/pic-1280x720.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"/>',
+        "/pic-640x360.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"/>',
+    }
+    TYPES[".json"] = "application/json"
+    srv, url = _site(pages)
+    st = captures.start(tmp_path / "b.db", assets=True)
+    try:
+        Http().get(url + "/")
+        saved = {r["url"].replace(url, "") for r in st._rows("SELECT url FROM captures WHERE source='asset'")}
+        assert {"/more.js", "/api/data.json"} <= saved                 # loaded by scripts, saved at capture
+        srv.shutdown()
+        captures.export(st, "127.0.0.1", tmp_path / "e", screenshots=True)
+        m = json.loads((tmp_path / "e" / "screens" / "modes.json").read_text())["127.0.0.1/"]
+        assert m["mode"] == "scripts" and m["hidden_words"] == 0, m
+    finally:
+        captures.stop()
+
+
+def test_saved_size_stands_in_for_another_size(tmp_path):
+    st = captures.Store(tmp_path / "s.db")
+    st.add(url="https://s.test/ocean.webp", final_url="https://s.test/ocean.webp", status=200, body=b"x",
+           headers={"content-type": "image/webp"}, source="asset")
+    assert captures.asset_or_size(st, "https://s.test/ocean-1280x720.webp", None)
+    assert not captures.asset_or_size(st, "https://s.test/other-1280x720.webp", None)
+    st.close()
