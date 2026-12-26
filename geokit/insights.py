@@ -159,12 +159,30 @@ def brand_row(stats: dict) -> dict:
 
 # ---------- issues ----------
 
+def project_filter(cfg: dict | None):
+    """Match runs to a brand config: target on one of its domains, or naming the brand or an alias."""
+    if not cfg:
+        return None
+    b = cfg.get("brand") or {}
+    hosts = {host(d if "://" in d else "https://" + d) for d in b.get("domains", []) if d}
+    names = {str(x).lower() for x in [b.get("name"), *b.get("aliases", [])] if x}
+
+    def ok(m: dict) -> bool:
+        t = m.get("target")
+        if not t:
+            return False
+        return host(t) in hosts or str(t).lower() in names
+    return ok
+
+
 def scan_issues(runs: Runs, run_id: str | None = None, compare_id: str | None = None,
                 kinds=("audit", "ai_access", "entity", "content", "accuracy", "render", "cwv", "redirects", "social",
-                       "opportunities", "search_console", "brief", "magpie")) -> dict:
+                       "opportunities", "search_console", "brief", "magpie"), match=None) -> dict:
     """Issues from one scan (compared with another), or from the latest scan of each module
     (each compared with the previous scan of the same module and target)."""
     metas = runs.metas()
+    if match:
+        metas = [m for m in metas if match(m)]
     picked = []
     if run_id:
         m = next((x for x in metas if x["id"] == run_id), None)

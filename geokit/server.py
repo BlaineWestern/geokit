@@ -648,14 +648,25 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
     def csv_list(v: str | None):
         return [x for x in (v or "").split(",") if x] or None
 
+    def project_match(project: str | None):
+        if not project:
+            return None
+        p = cfg_path(project)
+        if not p.exists():
+            return None
+        try:
+            return insights.project_filter(yaml.safe_load(p.read_text()) or {})
+        except yaml.YAMLError:
+            return None
+
     @app.get("/api/status")
-    def status():
+    def status(project: str | None = None):
         metas = runs.metas()
         with lock:
             running = sum(1 for j in jobs.values() if j["status"] == "running")
         scheds = jload(sched_file, [])
         nxt = min((x["next_run"] for x in scheds if x.get("active", True)), default=None)
-        iss = insights.scan_issues(runs)
+        iss = insights.scan_issues(runs, match=project_match(project))
         open_issues = [i for i in iss["issues"] if i["change"] != "fixed"]
         by_kind = {}
         for m in metas:
@@ -695,12 +706,12 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
         return {"deleted": nid}
 
     @app.get("/api/issues")
-    def list_issues(run: str | None = None, compare: str | None = None):
+    def list_issues(run: str | None = None, compare: str | None = None, project: str | None = None):
         if run:
             run_path(run)
         if compare:
             run_path(compare)
-        res = insights.scan_issues(runs, run, compare)
+        res = insights.scan_issues(runs, run, compare, match=None if run else project_match(project))
         st = jload(state_file, {})
         for i in res["issues"]:
             i["status"] = st.get(i["id"], {}).get("status", "fixed" if i["change"] == "fixed" else "open")

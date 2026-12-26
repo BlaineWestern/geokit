@@ -158,7 +158,7 @@ def build(runs: list[dict], now: dt.datetime | None = None) -> dict:
             line += f" {'+' if d > 0 else ''}{d} pts since the last run."
             if d <= -20:
                 headline.append("AI agents are failing more tasks on the site.")
-        fails = [r["goal"] for r in ag[0]["results"] if not r["success"]][:3]
+        fails = list(dict.fromkeys(r["goal"] for r in ag[0]["results"] if not r["success"]))[:3]
         if fails:
             line += f" Failing: {'; '.join(fails)}."
         items.append({"section": "AI agents", "lines": [line]})

@@ -177,8 +177,13 @@ def on_topic(suggestion: str, seed: str, location: str | None = None) -> bool:
     m = re.search(r"\b(in|near)\s+([a-z][a-z ]*)$", suggestion.lower())
     if m and not (location and location.lower() in m.group(2)) and not re.search(r"\b(uk|england|britain)\b", m.group(2)):
         return False
-    sw = set(re.findall(r"[a-z0-9]+", suggestion.lower()))
-    return all(w in sw for w in re.findall(r"[a-z0-9]+", seed.lower()) if w not in ("best", "a", "the", "of", "for"))
+    sug = " ".join(re.findall(r"[a-z0-9&]+", suggestion.lower()))
+    seed_t = " ".join(w for w in re.findall(r"[a-z0-9&]+", seed.lower()) if w not in ("best", "a", "the"))
+    core = VARIANT_END.sub("", seed_t).strip()
+    if len(core.split()) < 2:            # "content services" -> "content" is too loose: need the whole phrase
+        core = seed_t
+    words = [re.escape(w) + "s?" for w in core.split()]
+    return bool(re.search(r"\b" + r"\s+".join(words) + r"\b", sug))
 
 
 def autocomplete(seed: str, http: Http | None = None, hl: str = "en-GB") -> list[str]:

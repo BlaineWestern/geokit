@@ -50,6 +50,11 @@ export type ConfigSummary = {
   name: string; brand?: string; prompts?: number; competitors?: number; engines?: string[]; error?: string;
 };
 
+/** The brand config picked in the sidebar's project switcher ("" = all). */
+export function currentProject(): string {
+  return typeof window === "undefined" ? "" : localStorage.getItem("geokit.project") || "";
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(`${API}${path}`, {
     ...init,
@@ -76,12 +81,13 @@ export const api = {
   saveConfig: (name: string, text: string) =>
     req(`/api/configs/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify({ text }) }),
   history: () => req<any[]>(`/api/history`), // eslint-disable-line @typescript-eslint/no-explicit-any
-  status: () => req<Status>(`/api/status`),
+  status: () => req<Status>(`/api/status${currentProject() ? `?project=${encodeURIComponent(currentProject())}` : ""}`),
   overview: (q: string) => req<any>(`/api/overview${q ? `?${q}` : ""}`), // eslint-disable-line @typescript-eslint/no-explicit-any
   issues: (run?: string | null, compare?: string | null) => {
     const q = new URLSearchParams();
     if (run) q.set("run", run);
     if (compare) q.set("compare", compare);
+    if (!run && currentProject()) q.set("project", currentProject());
     return req<IssuesResponse>(`/api/issues${q.toString() ? `?${q}` : ""}`);
   },
   setIssueState: (id: string, patch: { status?: string; owner?: string }) =>

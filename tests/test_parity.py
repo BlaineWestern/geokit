@@ -532,3 +532,12 @@ def test_round7_template_headings_and_saved_topics():
     assert res["saved_topics"] == ["seo audits"] and res["suggested_topics"]
     assert any("an seo audits provider" in p["text"] or "an seo" in p["text"] for p in res["prompts"]) or \
         not any(" a seo" in p["text"] for p in res["prompts"])
+
+
+def test_round8_project_issues_autocomplete_briefing(tmp_path):
+    from geokit import prompts as pm, insights
+    assert not pm.on_topic("best content streaming services", "content services")
+    assert pm.on_topic("content services agency uk", "content services")
+    assert pm.on_topic("best digital pr agencies", "digital pr")
+    ok = insights.project_filter({"brand": {"name": "Acme", "domains": ["acme.co"]}})
+    assert ok({"target": "https://www.acme.co/"}) and ok({"target": "Acme"}) and not ok({"target": "https://other.org/"})
