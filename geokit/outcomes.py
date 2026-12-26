@@ -29,6 +29,9 @@ CAUSES = {
                          "Render the main content on the server, so it is in the HTML before any script runs."),
     "page_not_reached": ("The agent never reached the right page",
                          "Link to the page from the home page or main menu, with link text that says what it is."),
+    "not_on_site": ("No page the agent could find says this",
+                    "If a page does say it, link to that page from the home page or main menu. If none does and visitors ask, "
+                    "state it in plain text. If you leave it out on purpose, ignore this."),
     "fact_missing": ("The page doesn't state the fact",
                      "State the fact in plain text on this page, near the top or under a heading that names it."),
     "wrong_answer": ("The agent gave a wrong answer",
@@ -119,6 +122,9 @@ def _failure(r: dict, closeness: float, relevant) -> tuple[str, str]:
         return "failed", "fact_missing"
     if "needs_javascript" in kinds:
         return "failed", "needs_javascript"
+    # Every page was read, and none of them was refused or broken: there is nothing left to reach.
+    if r.get("read_all") and not any(kinds):
+        return "failed", "no_action_route" if r.get("type") == "action" else "not_on_site"
     return "failed", "page_not_reached"
 
 

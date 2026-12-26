@@ -544,7 +544,9 @@ def main(argv=None):
                          repeats=args.repeats, live=args.browser, media_dir=args.media_dir if args.browser else None,
                          progress=lambda ua, g, ok: _prog(ua, g[:60], None if ok else "failed"))
         s = res["summary"]
-        print(f"Agents completed {s['succeeded']}/{s['counted']} tasks ({s['score']}%), "
+        n = len(res["user_agents"])
+        split = f" ({len(tasks)} tasks, each as {n} kinds of visitor)" if n > 1 else ""
+        print(f"Confirmed {s['succeeded']} of {s['counted']}{split}: {s['score']}%. "
               f"{s.get('likely', 0)} more likely (judged on matching words: check by hand)")
         for r_ in res["results"]:
             tag = r_["verdict"].upper() + (f" {r_['passed']}/{r_['counted']}" if r_["runs"] > 1 else "")

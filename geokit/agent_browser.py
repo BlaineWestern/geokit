@@ -116,11 +116,13 @@ CAPTION = r"""
       d.style.cssText = 'font:500 15px system-ui;color:#fff;background:rgba(17,17,17,.88);padding:8px 14px;border-radius:8px;max-width:70vw';
       d.textContent = t; r.append(d); }
     document.documentElement.append(h); };
-  add('left:16px;bottom:16px;', text);
+  let where = 'bottom:16px;';
   if (id) { const find = r => { const e = r.querySelector(`[data-geokit-id="${id}"]`); if (e) return e;
       for (const x of r.querySelectorAll('*')) if (x.shadowRoot) { const y = find(x.shadowRoot); if (y) return y; } };
     const el = find(document);
-    if (el) { const b = el.getBoundingClientRect(); add(`left:${b.left - 5}px;top:${b.top - 5}px;width:${b.width + 10}px;height:${b.height + 10}px;border:3px solid #e8590c;border-radius:6px;box-sizing:border-box;`); } }
+    if (el) { const b = el.getBoundingClientRect(); if (b.bottom > innerHeight - 90) where = 'top:16px;';   // don't cover it
+      add(`left:${b.left - 5}px;top:${b.top - 5}px;width:${b.width + 10}px;height:${b.height + 10}px;border:3px solid #e8590c;border-radius:6px;box-sizing:border-box;`); } }
+  add('left:16px;' + where, text);
 }
 """
 
@@ -131,6 +133,50 @@ INVALID = r"""
   [...document.querySelectorAll('[role=alert],[aria-invalid=true] ~ *,.error,.field-error,.invalid-feedback')]
     .filter(e => e.getClientRects().length && e.innerText.trim()).map(e => e.innerText.trim().slice(0, 140))).slice(0, 6)
 """
+
+# Scrolls to the smallest visible element that holds the text (or a link whose address does) and outlines it.
+SHOW = r"""
+needle => {
+  const flat = t => (t || '').replace(/\s+/g, ' ').trim().toLowerCase(), want = flat(needle);
+  const seen = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && +s.opacity > 0.05; };
+  let best = null;
+  for (const el of document.body.querySelectorAll('*')) {
+    if (/^(SCRIPT|STYLE|GEOKIT-NOTE)$/.test(el.tagName) || !seen(el)) continue;
+    const href = (el.getAttribute('href') || '').toLowerCase();
+    if (!flat(el.innerText).includes(want) && !(/^(mailto|tel):/.test(href) && href.includes(want))) continue;
+    if (!best || best.contains(el)) best = el;
+  }
+  if (!best) return null;
+  best.scrollIntoView({block: 'center', behavior: 'instant'});
+  const id = best.getAttribute('data-geokit-id') || 'found';
+  best.setAttribute('data-geokit-id', id);
+  return id;
+}
+"""
+
+# Can the page be pushed sideways, and which text or image sticks out furthest?
+SIDEWAYS = r"""
+() => {
+  const top = scrollY; scrollTo({left: 100000, top, behavior: 'instant'});
+  const over = Math.round(scrollX); scrollTo({left: 0, top, behavior: 'instant'});
+  if (over < 5) return null;
+  let worst = null, far = innerWidth + 4;
+  for (const el of document.body.querySelectorAll('*')) {
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    // Text can run past its own box, so measure what's in the box too.
+    const right = s.overflowX === 'visible' ? Math.max(r.right, r.left + el.scrollWidth) : r.right;
+    if (r.width < 2 || r.height < 2 || s.visibility === 'hidden' || right < far) continue;
+    let p = el.parentElement, cut = false;
+    while (p && p !== document.body) { if (getComputedStyle(p).overflowX !== 'visible') { cut = true; break; } p = p.parentElement; }
+    if (cut) continue;
+    if (right > far || (worst && worst.contains(el))) { worst = el; far = right; }
+  }
+  return {over, what: worst ? worst.tagName.toLowerCase() : '',
+          text: worst ? (worst.innerText || worst.alt || '').replace(/\s+/g, ' ').trim().slice(0, 80) : ''};
+}
+"""
+WIDTHS = (375, 768, 1024, 1280, 1440)
 
 SENDS = re.compile(r"\b(send|submit|book|request|enquire|sign ?up|subscribe|join|register|apply|donate|pay|buy|order|continue|next)\b", re.I)
 REJECT = re.compile(r"^(reject|decline|refuse|deny)( all)?( (optional|non-essential|additional))?( cookies)?$|"
@@ -162,13 +208,15 @@ class Browser:
             raise
         self._count = 0
 
-    def site(self, start: str, user_agent: str | None, task: dict) -> "BrowserSite":
+    def site(self, start: str, user_agent: str | None, task: dict, record: bool = True) -> "BrowserSite":
+        if not record:
+            return BrowserSite(self, start, user_agent, task, None)
         self._count += 1
         return BrowserSite(self, start, user_agent, task, f"t{self._count:03d}")
 
-    def context(self, ua: str):
+    def context(self, ua: str, record: bool = True):
         kw = dict(viewport=SIZE, user_agent=ua, locale="en-GB", service_workers="block", accept_downloads=False)
-        if self.media and not self.video_note:
+        if self.media and record and not self.video_note:
             tmp = self.media / f"tmp-{uuid.uuid4().hex[:8]}"
             ctx = self._b.new_context(record_video_dir=str(tmp), record_video_size=SIZE, **kw)
             try:
@@ -191,7 +239,7 @@ class Browser:
 class BrowserSite(magpie.Site):
     """A Site whose pages are opened by clicking, in Chrome."""
 
-    def __init__(self, browser: Browser, start: str, user_agent: str | None, task: dict, tag: str):
+    def __init__(self, browser: Browser, start: str, user_agent: str | None, task: dict, tag: str | None):
         super().__init__(start, user_agent)
         self.browser, self.tag, self.task = browser, tag, task
         self.typed: set[str] = set()       # what the agent entered; must never leave the browser
@@ -201,7 +249,7 @@ class BrowserSite(magpie.Site):
         self.shots = 0
         self.raw: dict = {}
         self.status: int | None = None
-        self.ctx, self.page, self._video_tmp = browser.context(self.http.user_agent)
+        self.ctx, self.page, self._video_tmp = browser.context(self.http.user_agent, record=tag is not None)
         self.ctx.add_init_script(INIT)
         self.ctx.route("**/*", self._guard)
         self.ctx.route_web_socket("**/*", lambda ws: None)     # accepted, never connected to the server
@@ -264,13 +312,16 @@ class BrowserSite(magpie.Site):
                 pass
         self.page.wait_for_timeout(250)
 
-    def _shot(self, caption: str, el: str | None = None) -> str | None:
-        """Label what's about to happen (the label also shows in the video) and take a screenshot."""
+    def _note(self, caption: str, el: str | None = None):
+        """Label what's about to happen. The label shows in the video and in screenshots."""
         try:
             self.page.evaluate(CAPTION, [caption[:140], el])
         except Exception:  # noqa: BLE001
             pass
-        if not self.browser.media:
+
+    def _shot(self, caption: str, el: str | None = None) -> str | None:
+        self._note(caption, el)
+        if not self.browser.media or not self.tag:
             return None
         self.shots += 1
         name = f"{self.tag}-{self.shots:02d}.jpg"
@@ -334,6 +385,8 @@ class BrowserSite(magpie.Site):
         elif any(x["type"] == "password" for f in raw["forms"] for x in f["fields"]) and len(v.text) < 800:
             v.blockers.append("Login needed: this page only shows a sign-in form")
         v.shot = self._shot(caption)
+        if self._video_tmp:
+            self.page.wait_for_timeout(600)      # long enough to see the page in the video
         self._remember(v)
         return v
 
@@ -387,8 +440,8 @@ class BrowserSite(magpie.Site):
         try:
             el.scroll_into_view_if_needed(timeout=2000)
             el.evaluate("e => e.removeAttribute('target')")
-            self._shot(caption, x["id"] if x["frame"] == self.page.main_frame else None)
-            self.page.wait_for_timeout(350)      # long enough to read the label in the video
+            self._note(caption, x["id"] if x["frame"] == self.page.main_frame else None)
+            self.page.wait_for_timeout(600 if self._video_tmp else 100)      # long enough to read the label in the video
             el.click(timeout=3000)
             return True
         except Exception:  # noqa: BLE001  (covered, moved or gone)
@@ -422,6 +475,8 @@ class BrowserSite(magpie.Site):
             if not self._click(b, f"Press “{b['name'][:60]}”"):
                 continue
             self._settle(1200)
+            step = {"action": "press", "url": here, "via": b["name"], "shot": self._shot(f"Pressed “{b['name'][:60]}”")}
+            v.presses.append({k: x for k, x in step.items() if x})
             if self.offsite:
                 v.notes.append(f"“{b['name']}” goes to another site ({urlparse(self.offsite[-1]).hostname}), which this test doesn't follow")
             if page_key(self.page.url) != page_key(here):
@@ -433,7 +488,6 @@ class BrowserSite(magpie.Site):
                     return
                 self._read()
                 continue
-            before = len(v.text)
             raw = self._read()
             v.text = (v.text + " " + raw["text"])[:MAX_TEXT] if raw["text"] not in v.text else v.text
             v.forms = [_form(f) for f in raw["forms"] if not f.get("search")] or v.forms
@@ -442,8 +496,20 @@ class BrowserSite(magpie.Site):
                         if ln["href"].startswith("http") and same_site(ln["href"], self.start)
                         and normalise(ln["href"]) not in {u for _, u in v.links}]
             v.contacts += [tuple(c) for c in raw["contacts"] if tuple(c) not in v.contacts]
-            if len(v.text) != before:
-                v.shot = self._shot(f"Opened “{b['name'][:60]}”") or v.shot
+
+    def show(self, needle: str) -> dict | None:
+        """Scroll to the answer and outline it, so the screenshot and video show the proof."""
+        try:
+            el = self.page.evaluate(SHOW, needle)
+        except Exception:  # noqa: BLE001
+            el = None
+        if el is None:
+            return None
+        self.page.wait_for_timeout(400)          # let anything that fades in on scroll appear
+        shot = self._shot(f"Found: {needle}", el)
+        if self._video_tmp:
+            self.page.wait_for_timeout(1200)
+        return {"url": self.page.url, "text": needle[:140], **({"shot": shot} if shot else {})}
 
     # ---- forms
 
@@ -568,6 +634,32 @@ class BrowserSite(magpie.Site):
         return BrowserTools(self)
 
 
+def fits_screen(browser: Browser, url: str) -> dict:
+    """Does the home page fit common screen widths, or does it scroll sideways with text cut off?"""
+    check = "Home page fits the screen width"
+    site = browser.site(url, None, {"goal": ""}, record=False)
+    try:
+        if site.view(site.start).blockers:
+            return {"check": check, "status": "manual", "detail": "Not checked: the home page didn't load."}
+        bad, worst = [], None
+        for w in WIDTHS:
+            site.page.set_viewport_size({"width": w, "height": SIZE["height"]})
+            site.page.wait_for_timeout(250)
+            r = site.page.evaluate(SIDEWAYS)
+            if r:
+                bad.append(w)
+                worst = r if r["text"] and (not worst or r["over"] > worst["over"]) else worst
+        if not bad:
+            return {"check": check, "status": "pass", "detail": ""}
+        what = f" Sticks out furthest: <{worst['what']}> “{worst['text']}”." if worst else ""
+        return {"check": check, "status": "warn",
+                "detail": f"The page scrolls sideways on screens {', '.join(map(str, bad))} pixels wide, so part of it is cut off.{what}"}
+    except Exception as e:  # noqa: BLE001  (one check must not lose the run)
+        return {"check": check, "status": "manual", "detail": f"Not checked: {str(e).splitlines()[0][:120]}"}
+    finally:
+        site.close()
+
+
 def _flat(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
@@ -653,7 +745,7 @@ class BrowserTools:
             if not same_site(url, site.start):
                 return "That URL is on another site; stay on this one.", True
             v = site.view(url)
-            steps.append(magpie._open_step(v))
+            steps += [magpie._open_step(v), *v.presses]
             return self._show(v), False
         n = inp.get("n")
         if name == "click" and isinstance(n, int):

@@ -87,6 +87,7 @@ class View:
     fake_controls: list = field(default_factory=list)   # text of clickable elements that aren't links or buttons
     shot: str | None = None      # screenshot file (live browser only)
     how: str | None = None       # how the live browser got here: clicked, typed address
+    presses: list = field(default_factory=list)   # steps: menus, tabs and buttons pressed on this page (live browser only)
 
 
 def page_key(url: str) -> str:
@@ -182,6 +183,10 @@ class Site:
         """Would this form go through? The live browser overrides this with a real attempt."""
         return check_fill(form, values)
 
+    def show(self, needle: str) -> dict | None:
+        """A step that points at the answer on the page. Only the live browser can."""
+        return None
+
     def close(self) -> dict:
         """Finish the attempt. Returns extra fields for its result, such as the video file."""
         return {}
@@ -218,8 +223,9 @@ class Site:
                 if href.startswith(("mailto:", "tel:")):
                     kind_, val = href.split(":", 1)
                     val = val.split("?")[0].strip()
-                    if val and (kind_, val) not in v.contacts:
-                        v.contacts.append(("email" if kind_ == "mailto" else "phone", val))
+                    c = ("email" if kind_ == "mailto" else "phone", val)
+                    if val and c not in v.contacts:
+                        v.contacts.append(c)
                     continue
                 if href.startswith(("javascript:", "#")):
                     continue
@@ -286,6 +292,23 @@ PERSON_GOAL = {"runs", "owns", "owner", "founded", "founder", "leads", "manages"
 ROLE = re.compile(r"\b(founder|co-founder|founded by|director|owner|ceo|chief executive|managing partner|principal|"
                   r"head of studio|run by|led by)\b", re.I)
 PRICE_WORDS = {"price", "prices", "pricing", "cost", "costs", "fee", "fees", "charge", "charges", "rate", "rates"}
+PHONE_WORDS = {"phone", "telephone", "mobile", "call", "ring"}
+BOOKING_WORDS = {"book", "booking", "schedule", "arrange", "callback", "appointment", "meeting", "demo"}
+PHONE_NUMBER = re.compile(r"(?<![\d.])(\+|\(?0)[\d\s().-]{8,18}\d")
+
+
+def contact_route(goal: str, contacts: list) -> tuple[list, bool]:
+    """(the contact links that serve this goal, whether they settle it). Someone who wants a phone number
+    isn't helped by an email address, and an email link might lead to a booked call but doesn't book it."""
+    g = set(re.findall(r"[a-z]+", goal.lower()))
+    kinds = ({"phone"} if g & PHONE_WORDS else set()) | ({"email"} if g & {"email", "mail"} else set())
+    if g & BOOKING_WORDS:
+        return contacts, False
+    if kinds:
+        return [c for c in contacts if c[0] in kinds], True
+    return contacts, True
+
+
 AMOUNT = re.compile(r"[£$€]\s?\d|\b\d[\d,.]*\s?(gbp|usd|eur|pounds|k\b)|\bper (hour|day|month|year)\b", re.I)
 
 
@@ -329,6 +352,8 @@ def _answer_score(goal: str, v: View, ignore: set[str] = frozenset(), strict: bo
     if not terms or not v.text or (v.status or 0) >= 400:
         return 0.0
     if strict and set(terms) & PRICE_WORDS and not AMOUNT.search(v.text):
+        return 0.0
+    if strict and set(terms) & {"phone", "telephone", "mobile"} and not PHONE_NUMBER.search(v.text):
         return 0.0
     if strict and set(terms) & PERSON_GOAL and not ROLE.search(v.text):
         return 0.0
@@ -405,11 +430,23 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
     seen, steps, blockers, notes = set(), [], [], []
     brand = words(urlparse(site.start).hostname.removeprefix("www.").split(".")[0]) if urlparse(site.start).hostname else set()
     contact_goal = kind == "action" and bool(words(goal) & SYNONYMS["contact"]) or bool(words(goal) & {"email", "phone"})
+    best_contact = None      # a contact link that might serve the task, if no page offers anything better
     best_find = (0.0, None, 0)
     sitemap_added = False
     visited_sections: set[str] = set()
     t0 = time.monotonic()
-    while frontier and len(steps) < max_steps:
+
+    def passed(v, depth, needle=None, **extra):
+        shown = site.show(needle) if needle else None
+        if shown:
+            steps.append({"action": "found", "url": v.url, **shown})
+        return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
+                       **_orphan(site, v, notes), **extra)
+
+    def opened():
+        return sum(s["action"] == "open" for s in steps)
+
+    while frontier and opened() < max_steps:
         frontier.sort(key=lambda x: _priority(x, visited_sections))
         _, depth, url, via = frontier.pop(0)
         if page_key(url) in seen:
@@ -421,19 +458,17 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
             if page_key(v.url) in seen:
                 continue
             seen.add(page_key(v.url))
-        steps.append(_open_step(v, via=via, depth=depth))
+        steps += [_open_step(v, via=via, depth=depth), *v.presses]
         blockers += [b for b in v.blockers if b not in blockers]
         notes += [n for n in v.notes if n not in notes]
         if kind == "find" and expect and found(expect, v.text):
-            return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
-                           answer=_snippet(v.text, expect[0]))
+            return passed(v, depth, expect[0], answer=_snippet(v.text, expect[0]))
         if kind == "find" and not expect:
             sc = answer_score(goal, v, brand)
             if sc >= 0.99 or (sc >= 0.75 and _names(goal)):      # a page about the named thing: stop here
-                return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
-                               answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2), verified=False,
-                               note="No expected answer set: judged by the page's title, headings and text. "
-                                    "Add expect: to check the answer itself.")
+                return passed(v, depth, answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2), verified=False,
+                              note="No expected answer set: judged by the page's title, headings and text. "
+                                   "Add expect: to check the answer itself.")
             if sc > best_find[0]:
                 best_find = (sc, v, depth)
         if kind == "action":
@@ -458,25 +493,40 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
             for link in site.map_urls():
                 if page_key(link) not in seen:
                     lw = words(urlparse(link).path.replace("-", " ").replace("/", " "))
-                    sc_ = link_score(g, lw, link, visited_sections)
-                    if sc_:
-                        frontier.append((sc_, depth + 1, link, "sitemap"))
-        if contact_goal and v.contacts:
-            kinds_ = sorted({k for k, _ in v.contacts})
-            return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
-                           answer="Contact by " + " or ".join(kinds_) + ": " + ", ".join(x for _, x in v.contacts[:3]),
-                           note="No form: the contact route is a link an agent can hand to the user, not complete itself.")
+                    # Pages that don't look related come last, but are still read before saying the site lacks something.
+                    frontier.append((link_score(g, lw, link, visited_sections) or -1.0, depth + 1, link, "sitemap"))
+        route, settles = contact_route(goal, v.contacts) if contact_goal else ([], False)
+        if route:
+            answer = "Contact by " + " or ".join(sorted({k for k, _ in route})) + ": " + ", ".join(x for _, x in route[:3])
+            if settles:
+                return passed(v, depth, route[0][1], answer=answer,
+                              note="No form: the contact route is a link an agent can hand to the user, not complete itself.")
+            best_contact = best_contact or (v, depth, answer)
+    if best_contact:
+        v, depth, answer = best_contact
+        return passed(v, depth, answer=answer, verified=False,
+                      note="No booking form found. A contact link may lead to a booking, so check this by hand.")
     if kind == "find" and not expect and best_find[0] >= 0.75:
         sc, v, depth = best_find
-        return _result(task, "explorer", True, steps, blockers, notes, t0, answer_url=v.url, clicks=depth,
-                       answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2), verified=False,
-                       note="Likely answer: most of the task's words are on this page. Add expect: to check it.")
-    reason = "Ran out of steps" if len(steps) >= max_steps else "No more links to follow"
+        return passed(v, depth, answer=(v.title or "") + ": " + v.text[:160], confidence=round(sc, 2), verified=False,
+                      note="Likely answer: most of the task's words are on this page. Add expect: to check it.")
+    read_all = not frontier
+    reason = f"Read {opened()} page{'s' * (opened() != 1)}, every one it could find" if read_all else \
+        f"Stopped after {opened()} pages, with more left to read"
     if kind == "find" and not expect and best_find[1] is not None and best_find[0] > 0:
         reason += f"; closest page {urlparse(best_find[1].url).path or '/'} covers {round(100 * best_find[0])}% of the task's words"
     if blockers:
         reason += f"; blocked: {blockers[0]}"
-    return _result(task, "explorer", False, steps, blockers, notes, t0, reason=reason)
+    return _result(task, "explorer", False, steps, blockers, notes, t0, reason=reason, read_all=read_all)
+
+
+def _orphan(site: Site, v: View, notes: list) -> dict:
+    """Flag an answer on a page that only the sitemap mentions: people and most agents would miss it."""
+    key = page_key(v.url)
+    if key == page_key(site.start) or any(page_key(u) == key for p in site.cache.values() for _, u in p.links):
+        return {}
+    notes.append(f"No page the agent read links to {urlparse(v.url).path}. It was only found in the sitemap or llms.txt.")
+    return {"sitemap_only": True}
 
 
 def _open_step(v: View, **extra) -> dict:
@@ -582,7 +632,7 @@ class HtmlTools:
             if current and 0 <= inp["n"] < len(current.links):
                 text, link = current.links[inp["n"]]
                 self.current = site.view(link)
-                steps.append(_open_step(self.current, via=text))
+                steps += [_open_step(self.current, via=text), *self.current.presses]
                 return _render(self.current), False
             return "No link with that number on the current page.", True
         if name == "fill_form" and isinstance(inp.get("n"), int):
@@ -633,7 +683,7 @@ def claude_agent(site: Site, task: dict, max_steps: int = 15, model: str | None 
                 final = {"success": bool(inp.get("success")), "answer": str(inp.get("answer") or ""),
                          "evidence_url": inp.get("evidence_url")}
                 out, err = "ok", False
-            elif len(steps) >= max_steps:
+            elif sum(s["action"] != "press" for s in steps) >= max_steps:
                 out, err = "Step limit reached. Call finish now.", True
             else:
                 out, err = env.call(b.name, inp, steps)
@@ -658,6 +708,9 @@ def claude_agent(site: Site, task: dict, max_steps: int = 15, model: str | None 
     if kind == "action":
         fills = [s for s in steps if s["action"] == "fill_form"]
         ok = bool(fills) and fills[-1]["result"]["ok"] and final["success"]
+    shown = site.show(expect[0]) if ok and kind == "find" and expect else None
+    if shown:
+        steps.append({"action": "found", **shown})
     clicks = len([s for s in steps if s["action"] == "open"]) - 1
     return _result(task, "claude", ok, steps, blockers, notes, t0, verified=kind != "find" or bool(expect),
                    reason=None if ok else final["answer"][:400], answer=final["answer"][:1000],
@@ -683,8 +736,9 @@ def site_checks(site: Site) -> list[dict]:
         checks.append({"check": f"robots.txt lets {token} fetch pages", "status": "pass" if allowed else "fail",
                        "detail": "" if allowed else f"{token} fetches pages when a user asks an assistant about you."})
     ll = site.http.get(origin(site.start) + "/llms.txt")
-    checks.append({"check": "llms.txt present", "status": "pass" if ll.ok and ll.text.strip() else "warn",
-                   "detail": "Optional, but gives agents a short map of the key pages."})
+    has_llms = ll.ok and bool(ll.text.strip())
+    checks.append({"check": "llms.txt present", "status": "pass" if has_llms else "warn",
+                   "detail": "" if has_llms else "There is no /llms.txt file. It's optional: a short map of the key pages for agents."})
     unlabeled = [p for f in home.forms for p in f.problems]
     checks.append({"check": "Home page forms are labelled and submittable",
                    "status": "pass" if not unlabeled else "fail", "detail": "; ".join(unlabeled[:5])})
@@ -753,6 +807,7 @@ def run(site_url: str, tasks: list[dict], agent: str = "explorer", user_agents: 
     if live:
         from . import agent_browser
         browser = agent_browser.Browser(media_dir)
+        checks.append(agent_browser.fits_screen(browser, site_url))
     try:
         for ua in user_agents:
             fetched: dict = {}      # pages already read as this agent, so a second task doesn't fetch them again

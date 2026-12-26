@@ -42,7 +42,7 @@ def test_verdicts_and_causes_when_reading_html(agent_site):
     res = magpie.run(agent_site, tasks, user_agents=["browser", "Claude-User"], standards=False)
     b = [r for r in res["results"] if r["user_agent"] == "browser"]
     assert [r["verdict"] for r in b] == ["done", "done", "failed", "failed", "failed"]
-    assert [r["cause"] for r in b] == [None, None, "no_submit", "fact_missing", "page_not_reached"]
+    assert [r["cause"] for r in b] == [None, None, "no_submit", "fact_missing", "not_on_site"]
     assert b[3]["closest_url"].endswith("/pricing")
     c = [r for r in res["results"] if r["user_agent"] == "Claude-User"]
     assert {(r["verdict"], r["cause"]) for r in c} == {("blocked", "robots_blocked")}
@@ -270,9 +270,75 @@ def test_one_issue_and_one_fix_for_the_same_failure():
     titles = [i["title"] for i in found if i["evidence"].get("agents")]
     assert titles == ["Agent couldn't: Book a call (as browser, ChatGPT-User)", "Agents are turned away: Book a call (as Claude-User)"]
     assert next(i for i in found if "couldn't" in i["title"])["detail"].startswith("0 of 4 tries")
-    other = issues._mk("ai_access", "llms", "Partly met: llms.txt present", "warning", ["https://a.test/b"])
+    other = issues._mk("ai_access", "llms", "Optional: llms.txt is missing or very short", "warning", ["https://a.test/b"])
     nofix = issues._mk("entity", "org", "Not met: Organization schema", "serious")
     text = fixprompt.build(found + [other, nofix])["prompt"]
-    assert text.count("llms.txt present") == 1 and "https://a.test/b" in text
+    assert text.count("llms.txt is missing") == 1 and "https://a.test/b" in text
     assert "Fix: Make this check pass: Organization schema." in text
     assert text.count("- Fix: ") == text.count("## ")
+
+
+# ---- what the first run on a real site got wrong
+
+REAL = {
+    "/": """<html><head><title>Studio</title></head><body><nav><a href="#contact">Contact</a> <a href="/about">About</a></nav>
+<h1 style="white-space:nowrap;font-size:72px">We tell long stories rooted in people, places and carefully gathered data</h1>
+<div style="height:2000px"></div><p>PreFlight has <b>10,000+ users</b>.</p>
+<section id="contact"><a href="mailto:hello@studio.test">Say hello</a></section></body></html>""",
+    "/about": "<html><head><title>About</title></head><body><h1>About</h1><p>We are based in Brighton.</p></body></html>",
+    "/work": "<html><head><title>Work</title></head><body><h1>Case studies</h1><p>A map for a river trust.</p></body></html>",
+    "/robots.txt": "Sitemap: {base}/sitemap.xml",
+    "/sitemap.xml": '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                    "<url><loc>{base}/</loc></url><url><loc>{base}/work</loc></url></urlset>",
+}
+REAL_TASKS = [
+    {"goal": "Find the studio's phone number"},
+    {"goal": "Book a discovery call", "type": "action"},
+    {"goal": "Contact the studio", "type": "action"},
+    {"goal": "Find the price of a mapping project"},
+    {"goal": "Find the case studies", "expect": ["river trust"]},
+]
+
+
+@pytest.fixture()
+def real():
+    pages = dict(REAL)
+    srv, url = _serve(pages)
+    pages.update({k: v.replace("{base}", url) for k, v in pages.items()})
+    yield url
+    srv.shutdown()
+
+
+def _check_real(res):
+    by = {r["goal"]: r for r in res["results"]}
+    phone, call, contact, price, cases = (by[t["goal"]] for t in REAL_TASKS)
+    assert (phone["verdict"], phone["cause"]) == ("failed", "not_on_site")        # an email address is not a phone number
+    assert call["verdict"] == "likely" and contact["verdict"] == "done"
+    assert (price["verdict"], price["cause"]) == ("failed", "not_on_site")
+    assert "every one it could find" in price["reason"]
+    assert cases["verdict"] == "done" and cases["sitemap_only"] and not contact.get("sitemap_only")
+    assert [i["urls"] for i in issues.from_run(res, "magpie") if "only found through the sitemap" in i["title"]] == [[cases["answer_url"]]]
+
+
+def test_contact_kinds_unlinked_pages_and_facts_that_are_not_there(real):
+    _check_real(magpie.run(real, REAL_TASKS, standards=False))
+
+
+def test_stopping_early_is_not_the_same_as_reading_everything(real):
+    r = magpie.run(real, REAL_TASKS[3:4], max_steps=1, standards=False)["results"][0]
+    assert r["cause"] == "page_not_reached" and "more left to read" in r["reason"]
+
+
+@has_browser
+def test_live_browser_shows_its_proof_and_sees_a_cut_off_page(real, tmp_path):
+    res = magpie.run(real, [*REAL_TASKS, {"goal": "Find how many people use PreFlight", "expect": ["10,000+ users"]}],
+                     live=True, media_dir=str(tmp_path), standards=False)
+    _check_real(res)
+    users = res["results"][-1]["steps"][-1]
+    assert users["action"] == "found" and (tmp_path / users["shot"]).exists()
+    contact = res["results"][2]["steps"]
+    assert [s["action"] for s in contact] == ["open", "press", "found"] and contact[1]["via"] == "Contact"
+    kept = {s["shot"] for r in res["results"] for s in r["steps"] if s.get("shot")}
+    assert kept == {p.name for p in tmp_path.glob("*.jpg")}                        # no screenshot without a step
+    fits = next(c for c in res["site_checks"] if c["check"].startswith("Home page fits"))
+    assert fits["status"] == "warn" and "1280" in fits["detail"] and "long stories" in fits["detail"]

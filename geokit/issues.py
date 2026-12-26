@@ -13,6 +13,7 @@ fixed issues between two scans.
 from __future__ import annotations
 
 import hashlib
+from urllib.parse import urlparse
 
 PRIORITY_RANK = {"critical": 0, "serious": 1, "warning": 2, "notice": 3}
 
@@ -189,14 +190,22 @@ def from_audit(d: dict) -> list[dict]:
     return out
 
 
+def _check_title(check: str, status: str) -> str:
+    if check == "llms.txt present" and status == "warn":
+        return "Optional: llms.txt is missing or very short"
+    return ("Not met: " if status == "fail" else "Partly met: ") + check
+
+
 def from_checklist_items(items: list[dict], module: str, skip_sections=("Tracking",)) -> list[dict]:
     out = []
     for i in items:
         if i["status"] not in ("fail", "warn") or i["section"] in skip_sections:
             continue
         pr = "critical" if i["check"] in CHECK_CRITICAL and i["status"] == "fail" else CHECK_PRIORITY[i["status"]]
+        if i["check"] == "llms.txt present" and i["status"] == "warn":
+            pr = "notice"
         urls = [u for u in (i.get("detail") or "").split(", ") if u.startswith("http")]
-        out.append(_mk(module, _slug(i["check"]), ("Not met: " if i["status"] == "fail" else "Partly met: ") + i["check"], pr, urls, i.get("detail", ""),
+        out.append(_mk(module, _slug(i["check"]), _check_title(i["check"], i["status"]), pr, urls, i.get("detail", ""),
                        CHECK_WHY.get(i["check"], ""), i.get("fix", ""), {"section": i["section"]}))
     return out
 
@@ -367,6 +376,7 @@ AGENT_CHECK_FIX = {
     "llms.txt": "Optional. Publish /llms.txt: a short list of the key pages, each with one line on what it covers.",
     "Home page forms": "Give every field a <label>, and the form a real submit button.",
     "Links and buttons": "Use <a href> for links and <button> for actions, in place of divs and spans with click handlers.",
+    "Home page fits": "Let the wide element wrap or shrink: look for a no-wrap rule or a fixed width on it.",
     "Main content": "Put the main content in the page's HTML, so it can be read before any script runs.",
 }
 
@@ -376,12 +386,18 @@ def from_magpie(d: dict) -> list[dict]:
     for c in d.get("site_checks", []):
         if c["status"] in ("fail", "warn"):
             fix = next((f for start, f in AGENT_CHECK_FIX.items() if c["check"].startswith(start)), c.get("detail", ""))
-            out.append(_mk("agents", _slug(c["check"]), ("Not met: " if c["status"] == "fail" else "Partly met: ") + c["check"],
-                           "serious" if c["status"] == "fail" else "warning", [d.get("site")], detail=c.get("detail", ""),
+            out.append(_mk("agents", _slug(c["check"]), _check_title(c["check"], c["status"]),
+                           "serious" if c["status"] == "fail" else "notice" if c["check"].startswith("llms.txt") else "warning", [d.get("site")], detail=c.get("detail", ""),
                            why="AI agents act for users: if they can't read or use the site, the user goes elsewhere.",
                            fix=fix, evidence={"check": c["check"]}))
     # One issue per task and cause: the same failure met by several assistants needs one fix.
     groups: dict[tuple, list[dict]] = {}
+    hidden = {r["answer_url"]: r for r in d.get("results", []) if r["success"] and r.get("sitemap_only")}
+    for url, r in hidden.items():
+        out.append(_mk("agents", _slug("unlinked " + urlparse(url).path), "Page only found through the sitemap", "warning", [url],
+                       detail=f"The answer to “{r['goal']}” is here, but no page the agent read links to it.",
+                       why="People, and agents that follow links, won't find this page.",
+                       fix="Link to it from the home page or main menu, unless it is hidden on purpose."))
     for r in d.get("results", []):
         verdict = r.get("verdict") or ("done" if r["success"] else "failed")     # results saved before verdicts existed
         if verdict == "inconclusive" or (r["success"] and not r.get("flaky")):

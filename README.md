@@ -127,6 +127,7 @@ geokit fix-prompt out/*.json -o fixes.md
 - **Causes.** Each failure gets the most likely cause, such as a login wall, a bot check, a field with no label or a missing fact, and a fix for it.
 - **New standards.** Markdown versions of pages, content signals, WebMCP, agent cards and similar: most of what Cloudflare's Agent Readiness scan covers. They are listed but not scored, because few agents use them yet.
 - **Fix prompt.** `geokit fix-prompt`, or Copy fix prompt on the Issues page, turns the open issues into instructions for a coding agent such as Claude Code or Cursor. Text from the scanned site is marked as evidence, not instructions.
+- **Proof.** The browser scrolls to the answer and outlines it, so the last screenshot shows why a task passed. It also checks whether the home page scrolls sideways at common screen widths.
 - **Three kinds of AI visitor.** The Overview page shows how crawlers, answer engines and task agents each get on, and what to do next for each.
 
 `--agent claude` works with both ways of visiting and uses paid API calls: one conversation per task, per try, per user agent. The dashboard keeps screenshots and videos in `<data dir>/agent-media`, and deletes them with the scan.

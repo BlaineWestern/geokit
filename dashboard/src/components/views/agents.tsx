@@ -26,7 +26,7 @@ export function MagpieView({ d }: { d: any }) {
   return (
     <div className="flex flex-col gap-6">
       <div className="grid gap-4 sm:grid-cols-4">
-        <Stat label="Agent task score" value={s.score ?? "–"} hint={`${s.succeeded} of ${counted} confirmed${aside ? `. ${aside}` : ""}`} tone={scoreTone(s.score, 80, 50)} />
+        <Stat label="Agent task score" value={s.score ?? "–"} hint={`${s.succeeded} of ${counted} confirmed${uas.length > 1 ? ` (${s.tasks / uas.length} tasks × ${uas.length} visitors)` : ""}${aside ? `. ${aside}` : ""}`} tone={scoreTone(s.score, 80, 50)} />
         <Stat label="Agent" value={d.agent === "claude" ? "Claude" : "Explorer"}
           hint={`${d.mode === "live" ? "Clicking in a real browser" : "Reading the page code"}, ${d.agent === "claude" ? "answers checked" : "no AI"}${s.cost_usd != null ? `. Cost $${s.cost_usd.toFixed(2)}` : ""}`} />
         <Stat label="Pages per task" value={s.avg_pages ?? "–"} hint="Fewer pages means easier to find" />
@@ -77,6 +77,7 @@ export function MagpieView({ d }: { d: any }) {
                       {r.success
                         ? <span className="text-muted-foreground">{r.answer ? r.answer.slice(0, 140) : r.type === "action" ? "The form can be completed and sent" : ""}{r.answer_url && <> · <span className="font-mono">{path(r.answer_url)}</span></>}</span>
                         : <>{r.cause_label && <div className="font-medium">{r.cause_label}</div>}<div className="text-muted-foreground">{r.reason}</div></>}
+                      {r.sitemap_only && <div className="mt-1 font-medium">Only found through the sitemap: no page links to it</div>}
                       {r.flaky && <div className="mt-1 font-medium">Not reliable: results differed between tries</div>}
                     </TableCell>
                   </TableRow>
@@ -150,6 +151,8 @@ function TaskDetail({ r, media }: { r: any; media?: string }) {
 function stepText(st: any): React.ReactNode {
   const where = <span className="font-mono">{path(st.url)}</span>;
   if (st.action === "fill_form") return <>Filled in the form on {where}{st.result?.pressed ? ` and pressed “${st.result.pressed}”` : ""}</>;
+  if (st.action === "press") return <>Pressed “{st.via}” on {where}</>;
+  if (st.action === "found") return <>Found “{st.text}” on {where}</>;
   if (st.action === "click") return <>Tried “{st.via}” on {where}: {st.note}</>;
   if (st.how === "clicked" && st.via) return <>Clicked “{st.via}” and read {where}</>;
   return <>Opened {where}{st.via === "sitemap" ? " from the sitemap" : st.how === "typed address" ? " by its address: no visible link on the page before" : st.via ? ` from “${st.via}”` : ""}</>;
