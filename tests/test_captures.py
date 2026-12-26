@@ -171,3 +171,27 @@ def test_carousel_reveal_css():
     out = captures.safe_html('<html><head></head><body><div class="splide"><img src="/a.svg"></div></body></html>',
                              "https://s.test/")
     assert ".splide" in out and "visibility:visible!important" in out
+
+
+@pytest.mark.skipif(not __import__("geokit.render", fromlist=["x"]).browser_available(), reason="needs Chrome")
+def test_photo_slider_one_slide_wide():
+    """Propellernet-style slide: absolute photo behind relatively positioned headline, no carousel settings."""
+    from playwright.sync_api import sync_playwright
+    from geokit.render import browser_kw
+    slide = ('<li class="splide__slide" style="position:relative;height:500px"><img src="data:image/svg+xml,'
+             '%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%221600%22 height=%22700%22/%3E" '
+             'style="position:absolute;inset:0;width:100%;height:100%"><h3 style="position:relative">'
+             'A long case study headline</h3><span style="position:absolute">Remitly</span></li>')
+    cards = '<li class="splide__slide"><img src="x.png" width=300><h3>Insight card title</h3></li>'
+    html = (f'<div class="splide" data-splide=""><ul class="splide__list">{slide * 3}</ul></div>'
+            f'<div class="splide"><ul class="splide__list">{cards * 4}</ul></div>')
+    page_html = captures.safe_html(f"<html><head></head><body>{html}</body></html>", "https://s.test/")
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(**browser_kw())
+        pg = b.new_page(viewport={"width": 1200, "height": 800})
+        pg.set_content(page_html)
+        pg.evaluate(captures.REVEAL_JS)
+        widths = pg.evaluate("() => [...document.querySelectorAll('.splide')].map("
+                             "r => r.querySelector('.splide__slide').getBoundingClientRect().width)")
+        b.close()
+    assert widths[0] > 1000 and widths[1] < 500, widths

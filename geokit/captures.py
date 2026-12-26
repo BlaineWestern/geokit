@@ -638,7 +638,15 @@ for (const root of document.querySelectorAll(ROOTS)) {
     });
     const photo = getComputedStyle(s0).backgroundImage !== 'none' || s0.querySelector('[style*="background"]') ||
                   [...s0.querySelectorAll('img')].some(i => (i.naturalWidth || 0) >= 900);
-    if (photo && overlay) per = 1;
+    // or a photo laid behind the text: an absolutely placed image covering most of the slide
+    const sr = s0.getBoundingClientRect();
+    const cover = sr.width > 0 && [...s0.querySelectorAll('img,picture,figure,video')].some(e => {
+      if (getComputedStyle(e).position !== 'absolute' && !e.closest('[style*="absolute"]') &&
+          getComputedStyle(e.parentElement).position !== 'absolute') return false;
+      const r = e.getBoundingClientRect();
+      return r.width * r.height >= 0.8 * sr.width * sr.height;
+    }) && (s0.innerText || '').trim().length > 15;
+    if ((photo && overlay) || cover) per = 1;
   }
   if (per && per >= 1) {
     const w = (100 / Math.round(per)).toFixed(3) + '%';
@@ -688,8 +696,10 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                 page.goto(p["url"], wait_until="load", timeout=20000)
                 page.unroute(p["url"])
                 page.evaluate(REVEAL_JS)
+                page.evaluate("() => document.querySelectorAll('img').forEach(i => i.decoding = 'sync')")
                 page.evaluate(WAIT_IMAGES_JS)       # every image (and font) drawn before the shot
-                page.wait_for_timeout(150)
+                page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                page.wait_for_timeout(300)
                 full = page.evaluate("Math.min(document.documentElement.scrollHeight, %d)" % max_total)
                 # very long pages are split into parts of at most max_height each: 0000.png, 0000-2.png, ...
                 y, part = 0, 1
