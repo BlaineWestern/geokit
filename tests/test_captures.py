@@ -165,3 +165,9 @@ def test_second_live_check_fixes():
     out = captures.safe_html(html, "https://s.test/", asset_for=lambda u: "../assets/" + u.rsplit("/", 1)[-1])
     assert "../assets/bg.svg" in out
     assert "s.test/bg.svg" not in out and "loading" not in out
+
+
+def test_carousel_reveal_css():
+    out = captures.safe_html('<html><head></head><body><div class="splide"><img src="/a.svg"></div></body></html>',
+                             "https://s.test/")
+    assert ".splide" in out and "visibility:visible!important" in out

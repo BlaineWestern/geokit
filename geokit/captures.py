@@ -429,6 +429,15 @@ HREF = re.compile(r"(\s(?:href|src)\s*=\s*)([\"'])(.*?)\2", re.I | re.S)
 REVEAL_CSS = ("<style>[data-aos],.aos-init,.wow,.reveal,.fade-in,.fadeIn,.animate__animated,[data-animate],"
               "[data-scroll],[data-sal],[class*=\"fade-\"],[class*=\"reveal\"],[class*=\"animate-\"],[class*=\"in-view\"]"
               "{opacity:1!important;visibility:visible!important;transform:none!important;clip-path:none!important}"
+              # carousels (Splide, Swiper, Slick, Glide, Flickity, Owl) stay hidden until their script starts:
+              # show the slides as a wrapped row, images at a sensible size
+              ".splide,.swiper,.swiper-container,.slick-slider,.glide,.flickity-enabled,.owl-carousel,[class*=\"carousel\"],"
+              "[class*=\"slider\"]{visibility:visible!important;opacity:1!important}"
+              ".splide__list,.swiper-wrapper,.slick-track,.glide__slides,.owl-stage{display:flex!important;flex-wrap:wrap!important;"
+              "transform:none!important;width:auto!important;height:auto!important}"
+              ".splide__slide,.swiper-slide,.slick-slide,.glide__slide,.owl-item{visibility:visible!important;opacity:1!important;"
+              "width:auto!important;max-width:100%}"
+              ".splide img,.swiper img,.slick-slider img,.glide img,.owl-carousel img{max-width:100%;height:auto;max-height:240px}"
               "*{animation:none!important;transition:none!important}</style>")
 
 
@@ -591,6 +600,9 @@ REVEAL_JS = """() => { for (const el of document.querySelectorAll('body *')) {
        el.querySelector('img,svg,picture,video') || cs.backgroundImage !== 'none')) {
     el.style.setProperty('opacity', '1', 'important'); el.style.setProperty('transform', 'none', 'important');
     el.style.setProperty('visibility', 'visible', 'important');
+  } else if (cs.visibility === 'hidden' && r.width > 0 && r.height > 0 && el.querySelector('img,picture,svg') &&
+             !el.closest('nav,header,[role=menu],[aria-expanded]')) {
+    el.style.setProperty('visibility', 'visible', 'important');   // carousels waiting for their script
   }
 } }"""
 
@@ -601,13 +613,13 @@ WAIT_IMAGES_JS = """() => Promise.race([
 
 
 def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: int = 1280,
-                   height: int = 800, max_height: int = 20000) -> dict:
+                   height: int = 800, max_height: int = 15000, max_total: int = 120000) -> dict:
     """PNG of each saved page, rendered from the database with the network blocked: styles, images and
     fonts come from the saved copies (when capture saved them) as they were at the snapshot time."""
     from playwright.sync_api import sync_playwright
     from .render import browser_kw
     (out / "screens").mkdir(parents=True, exist_ok=True)
-    shots = {}
+    shots, parts = {}, {}
     html_pages = [p for p in snap["pages"] if p["sha"] and "html" in (p["content_type"] or "")][:limit]
     if not html_pages:
         return shots
@@ -638,13 +650,23 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                 page.evaluate(REVEAL_JS)
                 page.evaluate(WAIT_IMAGES_JS)       # every image (and font) drawn before the shot
                 page.wait_for_timeout(150)
-                full = page.evaluate("Math.min(document.documentElement.scrollHeight, %d)" % max_height)
-                page.screenshot(path=str(out / name), full_page=True,
-                                clip={"x": 0, "y": 0, "width": width, "height": max(height, full)})
+                full = page.evaluate("Math.min(document.documentElement.scrollHeight, %d)" % max_total)
+                # very long pages are split into parts of at most max_height each: 0000.png, 0000-2.png, ...
+                y, part = 0, 1
+                while y < max(height, full):
+                    h = min(max_height, max(height, full) - y)
+                    pname = name if part == 1 else name.replace(".png", f"-{part}.png")
+                    page.screenshot(path=str(out / pname), full_page=True,
+                                    clip={"x": 0, "y": y, "width": width, "height": h})
+                    if part > 1:
+                        parts.setdefault(p["key"], [name]).append(pname)
+                    y, part = y + h, part + 1
                 shots[p["key"]] = name
             except Exception:  # noqa: BLE001 - one bad page shouldn't stop the rest
                 continue
         b.close()
+    if parts:
+        (out / "screens" / "parts.json").write_text(json.dumps(parts, indent=1))
     return shots
 
 
