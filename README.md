@@ -146,6 +146,8 @@ geokit snapshot --db caps.db diff example.org --before 2026-12-19
 geokit snapshot --db caps.db export example.org -o snap/ --screenshots
 ```
 
+Screenshots replay each page's own saved scripts (analytics and consent pop-ups left out) in a browser whose every request is answered from the database or refused, so carousels, logo rows and effects lay out as on the live site; a page whose scripts weren't saved, or whose replay loses its text, is drawn from the script-free copy (`screens/modes.json` says which). `--no-scripts` always uses the script-free copy. Saved pages you click through never run the site's scripts; they run only geokit's own layout fix, pinned by hash in their security policy. Saving assets fetches four at a time; `--delay` spaces requests to the site itself, CDNs get at most 10 a second each.
+
 A snapshot is the latest saved copy of each page at or before the time asked for, as a browser saw it; AI crawler probes and the JavaScript-rendered DOM are kept apart. Turn capture off with `GEOKIT_NO_CAPTURE=1` or in the dashboard.
 
 ## Keys

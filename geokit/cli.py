@@ -44,6 +44,8 @@ def main(argv=None):
     se.add_argument("--at")
     se.add_argument("-o", "--out", required=True)
     se.add_argument("--screenshots", action="store_true", help="Render a PNG per page from the saved HTML")
+    se.add_argument("--no-scripts", action="store_true",
+                    help="Screenshots without replaying the pages' saved scripts (script-free copies only)")
     se.add_argument("--live-assets", action="store_true", help="Load CSS and images from the live site")
     sd = snsub.add_parser("diff", help="What changed between two snapshots")
     sd.add_argument("host")
@@ -720,7 +722,8 @@ def _site_snapshot(args):
         if args.out:
             _write(snap, args.out, args.out)
     elif args.scmd == "export":
-        r = captures.export(st, args.host, args.out, args.at, screenshots=args.screenshots, live_assets=args.live_assets)
+        r = captures.export(st, args.host, args.out, args.at, screenshots=args.screenshots, live_assets=args.live_assets,
+                            scripts=not args.no_scripts)
         print(f"{r['pages']} pages, {r['screenshots']} screenshots → {r['dir']}/index.html")
     elif args.scmd == "diff":
         d = st.diff(args.host, args.before, args.after)
