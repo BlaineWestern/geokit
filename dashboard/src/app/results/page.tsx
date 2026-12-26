@@ -17,7 +17,8 @@ import { AccuracyView, ContentView, EntityView, LogsView } from "@/components/vi
 import { SocialView } from "@/components/views/social";
 import { ChecklistView, CompareView, CwvView, GscView, PrTargetsView, RedirectsView, ReferralsView, RenderView } from "@/components/views/agency";
 import { BriefView, ImpactView, OpportunitiesView, PlanView, SearchConsoleView } from "@/components/views/search";
-import { BriefingView, CoverageView, MagpieView, PersonaContentView, PromptStrategyView } from "@/components/views/parity";
+import { BriefingView, CoverageView, PersonaContentView, PromptStrategyView } from "@/components/views/parity";
+import { MagpieView } from "@/components/views/agents";
 import { api, KIND_LABEL, when, type RunSummary } from "@/lib/api";
 import { useFilters } from "@/lib/filters";
 import { useData } from "@/lib/use-data";

@@ -3,7 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownRight, ArrowUpRight, FlaskConical, Search } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, ClipboardCopy, FlaskConical, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -16,13 +16,24 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Empty } from "@/components/bits";
 import { PriorityBadge } from "@/components/kit";
-import { api, KIND_LABEL, MODULE_LABEL, when, type Issue } from "@/lib/api";
+import { api, currentProject, KIND_LABEL, MODULE_LABEL, when, type Issue } from "@/lib/api";
 import { useFilters } from "@/lib/filters";
 import { useData } from "@/lib/use-data";
 import { cn } from "@/lib/utils";
 
 const PRIORITIES = ["critical", "serious", "warning", "notice"] as const;
 const STATUSES = ["open", "in progress", "fixed", "ignored"];
+
+/** Copy instructions for Claude Code, Cursor or Codex that cover these issues. */
+async function copyFixPrompt(ids: string[], run?: string | null) {
+  try {
+    const r = await api.fixPrompt({ ids, run, project: run ? undefined : currentProject() || undefined });
+    if (!r.included) return toast.info("Nothing here can be fixed in the site's code", { description: "These need a change on other sites or a person's answer." });
+    await navigator.clipboard.writeText(r.prompt);
+    const extra = [r.left_out ? `${r.left_out} lower-value ones left out` : "", r.not_code ? `${r.not_code} can't be fixed in code` : ""].filter(Boolean).join(", ");
+    toast.success(`Fix prompt copied: ${r.included} issue${r.included > 1 ? "s" : ""}`, { description: `Paste it into Claude Code, Cursor or Codex in the site's code.${extra ? ` (${extra}.)` : ""}` });
+  } catch (e) { toast.error((e as Error).message); }
+}
 
 function useWide() {
   const [wide, setWide] = useState(true);
@@ -56,7 +67,7 @@ export function IssuesTab() {
     (!chg.length || chg.includes(i.change)) && (!st.length || st.includes(i.status) || (i.change === "fixed" && chg.includes("fixed"))) &&
     (!q || (i.title + i.urls.join(" ")).toLowerCase().includes(q.toLowerCase()))), [iss.data, pri, mod, chg, st, q]);
   const selected = iss.data?.issues.find((i) => i.id === sel) ?? null;
-  const scanRuns = (runs.data || []).filter((r) => ["audit", "ai_access", "entity", "content", "accuracy", "render", "cwv", "redirects", "checklist", "social"].includes(r.kind));
+  const scanRuns = (runs.data || []).filter((r) => ["audit", "ai_access", "entity", "content", "accuracy", "render", "cwv", "redirects", "checklist", "social", "magpie"].includes(r.kind));
   const cur = scanRuns.find((r) => r.id === run);
   const sameKind = scanRuns.filter((r) => cur && r.kind === cur.kind && r.id !== cur.id);
 
@@ -89,7 +100,8 @@ export function IssuesTab() {
             </SelectContent>
           </Select>
         ) : <span className="text-sm">each module&apos;s previous scan</span>}
-        <div className="relative ml-auto"><Search className="text-muted-foreground absolute top-2 left-2.5 size-4" />
+        <Button size="sm" variant="outline" className="ml-auto" disabled={!list.some((i) => i.change !== "fixed")} onClick={() => copyFixPrompt(list.map((i) => i.id), run)}><ClipboardCopy />Copy fix prompt</Button>
+        <div className="relative"><Search className="text-muted-foreground absolute top-2 left-2.5 size-4" />
           <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search issues and URLs" className="h-8 w-64 pl-8" /></div>
       </div>
       <div className="text-muted-foreground text-xs">
@@ -204,6 +216,7 @@ function IssueDetail({ i, onClose }: { i: Issue; onClose?: () => void }) {
         <ul className="text-muted-foreground max-h-40 overflow-y-auto text-xs">{i.fixed_urls.map((u) => <li key={u} className="break-all">{u}</li>)}</ul></section>}
       <div className="flex flex-wrap gap-2 border-t pt-3">
         <Button size="sm" onClick={startExperiment}><FlaskConical />Start experiment</Button>
+        {i.change !== "fixed" && <Button size="sm" variant="outline" onClick={() => copyFixPrompt([i.id], i.run_id)}><ClipboardCopy />Copy fix prompt</Button>}
         <Button size="sm" variant="outline" asChild><Link href={`/results?id=${i.run_id}`}>Open scan</Link></Button>
       </div>
       <p className="text-muted-foreground text-xs">Start experiment saves this issue, its URLs and the latest visibility scan as a baseline, so you can measure the fix.</p>

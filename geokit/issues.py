@@ -360,23 +360,50 @@ def from_brief(d: dict) -> list[dict]:
                 {"fixes": sc["fixes"]})]
 
 
+# What to do about each agent check, by the start of its name.
+AGENT_CHECK_FIX = {
+    "Home page loads": "Make the home page answer with a normal 200 page for every visitor, with no bot check.",
+    "robots.txt lets": "Allow this bot in robots.txt. It only fetches a page when a person asks their assistant about it.",
+    "llms.txt": "Optional. Publish /llms.txt: a short list of the key pages, each with one line on what it covers.",
+    "Home page forms": "Give every field a <label>, and the form a real submit button.",
+    "Links and buttons": "Use <a href> for links and <button> for actions, in place of divs and spans with click handlers.",
+    "Main content": "Put the main content in the page's HTML, so it can be read before any script runs.",
+}
+
+
 def from_magpie(d: dict) -> list[dict]:
     out = []
     for c in d.get("site_checks", []):
         if c["status"] in ("fail", "warn"):
+            fix = next((f for start, f in AGENT_CHECK_FIX.items() if c["check"].startswith(start)), c.get("detail", ""))
             out.append(_mk("agents", _slug(c["check"]), ("Not met: " if c["status"] == "fail" else "Partly met: ") + c["check"],
                            "serious" if c["status"] == "fail" else "warning", [d.get("site")], detail=c.get("detail", ""),
                            why="AI agents act for users: if they can't read or use the site, the user goes elsewhere.",
-                           fix=c.get("detail", "")))
+                           fix=fix, evidence={"check": c["check"]}))
+    # One issue per task and cause: the same failure met by several assistants needs one fix.
+    groups: dict[tuple, list[dict]] = {}
     for r in d.get("results", []):
-        if not r["success"]:
-            ua = r.get("user_agent", "browser")
-            out.append(_mk("agents", _slug(r["goal"] + ua), f"Agent couldn't: {r['goal']}" + (f" (as {ua})" if ua != "browser" else ""),
-                           "serious" if r.get("type") == "action" else "warning",
-                           [s["url"] for s in r.get("steps", []) if s.get("url")][-3:], detail=r.get("reason") or "",
-                           why="Assistants increasingly complete tasks for users. A task they can't finish is a lost lead.",
-                           fix="Fix what blocked the agent (see the reason and steps), then re-run the task.",
-                           evidence={"steps": r.get("steps", [])[:15]}))
+        verdict = r.get("verdict") or ("done" if r["success"] else "failed")     # results saved before verdicts existed
+        if verdict == "inconclusive" or (r["success"] and not r.get("flaky")):
+            continue
+        groups.setdefault((r["goal"], r["success"], verdict == "blocked", r.get("cause")), []).append(r)
+    tested = {r.get("user_agent", "browser") for r in d.get("results", [])}
+    for (goal, success, blocked, _), rs in groups.items():
+        r, agents = rs[0], [x.get("user_agent", "browser") for x in rs]
+        who = "" if agents == ["browser"] or set(agents) == tested else f" (as {', '.join(agents)})"
+        runs = sum(x["counted"] for x in rs if x.get("runs", 1) > 1)
+        tries = f"{sum(x['passed'] for x in rs if x.get('runs', 1) > 1)} of {runs} tries worked. " if runs else ""
+        title = f"Agents only sometimes manage: {goal}" if success else \
+            f"Agents are turned away: {goal}" if blocked else f"Agent couldn't: {goal}"
+        cause = f"{r['cause_label']}. " if r.get("cause_label") else ""
+        urls = [u for x in rs for u in ([x["closest_url"]] if x.get("closest_url") else
+                                        [s["url"] for s in x.get("steps", []) if s.get("url")][-3:])]
+        out.append(_mk("agents", _slug(goal + agents[0]), title + who,
+                       "warning" if success or (r.get("type") != "action" and not blocked) else "serious",
+                       list(dict.fromkeys(urls)), detail=tries + cause + (r.get("reason") or ""),
+                       why="Assistants increasingly complete tasks for users. A task they can't finish is a lost lead.",
+                       fix=r.get("cause_fix") or "Fix what blocked the agent (see the reason and steps), then re-run the task.",
+                       evidence={"steps": r.get("steps", [])[:15], "cause": r.get("cause"), "agents": agents}))
     return out
 
 

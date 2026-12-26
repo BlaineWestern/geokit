@@ -40,6 +40,8 @@ SAVE_AS = {"ga4": "referrals", "plan": "rewrite_plan"}   # job kind -> saved res
 DATA_KINDS = ["briefing"]                            # built from everything saved so far
 KINDS = URL_KINDS + CONFIG_KINDS + SITE_CONFIG_KINDS + FILE_KINDS + RUN_KINDS + DATA_KINDS + GOOGLE_KINDS
 SAFE_NAME = re.compile(r"^[\w.-]+$")
+MEDIA_ID = re.compile(r"^[0-9a-f]{12}\Z")
+MEDIA_NAME = re.compile(r"^t\d{3,6}(-\d{2,4})?\.(jpg|webm)\Z")
 
 
 class JobRequest(BaseModel):
@@ -73,6 +75,8 @@ class JobRequest(BaseModel):
     top: int = 5
     agent: str = "explorer"            # magpie: explorer (free) or claude (paid)
     user_agents: list[str] | None = None   # magpie: browser, ChatGPT-User, Claude-User, Perplexity-User
+    live: bool = False                 # magpie: click through the site in a real browser and record it
+    repeats: int = 1                   # magpie: tries per task
     tier: str = "light"                # prompt_strategy: light or in-depth
     autocomplete: bool = False         # prompt_strategy
 
@@ -100,6 +104,12 @@ class ExportBody(BaseModel):
 
 class TopicsBody(BaseModel):
     topics: list[str]
+
+
+class FixPromptBody(BaseModel):
+    ids: list[str] | None = None       # issue ids; default all open issues
+    run: str | None = None
+    project: str | None = None
 
 
 class ConfigBody(BaseModel):
@@ -228,6 +238,7 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
     from . import captures as capmod
     import os as _os
     import shutil as _shutil
+    media_dir = data / "agent-media"
     cap_db = data / "captures.db"
     cap_cfg = data / "capture.json"
 
@@ -353,8 +364,11 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                 tasks = cfg.get("agent_tasks") or []
                 if not tasks:
                     raise ValueError("Add agent_tasks to the config (Brands & prompts › Agent tasks)")
-                res = magpie.run(req.url, tasks, req.agent, req.user_agents or ["browser"],
+                media = uuid.uuid4().hex[:12] if req.live else None
+                res = magpie.run(req.url, tasks, req.agent, req.user_agents or ["browser"], repeats=req.repeats, live=req.live,
+                                 media_dir=str(media_dir / media) if media else None,
                                  progress=lambda ua, g, ok: log(ua, g[:70], "done" if ok else "failed"))
+                res["media"] = media
             elif req.kind == "prompt_strategy":
                 from . import prompts as pmod
                 res = pmod.run(str(cfg_path(req.config or "")), req.url, req.tier, None, req.autocomplete, req.judge,
@@ -532,8 +546,24 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
     def delete_run(run_id: str):
         p = run_path(run_id)
         if p.exists():
+            try:
+                media = json.loads(p.read_text()).get("media")
+            except (json.JSONDecodeError, AttributeError):
+                media = None
             p.unlink()
+            if isinstance(media, str) and MEDIA_ID.match(media):     # its videos and screenshots go with it
+                _shutil.rmtree(media_dir / media, ignore_errors=True)
         return {"deleted": run_id}
+
+    @app.get("/api/agent-media/{media}/{name}")
+    def agent_media(media: str, name: str):
+        """A screenshot or video from a live browser agent test."""
+        if not MEDIA_ID.match(media) or not MEDIA_NAME.match(name):
+            raise HTTPException(400, "Bad file name")
+        f = media_dir / media / name
+        if not f.is_file():
+            raise HTTPException(404, "That recording isn't here. Results imported from the command line come without one.")
+        return FileResponse(f, media_type="video/webm" if name.endswith(".webm") else "image/jpeg")
 
     @app.post("/api/import")
     def import_run(body: dict):
@@ -562,6 +592,8 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                 raise HTTPException(400, "Enter a full URL starting with https://")
             if req.agent not in ("explorer", "claude"):
                 raise HTTPException(400, "agent must be explorer or claude")
+            if not 1 <= req.repeats <= 10:
+                raise HTTPException(400, "Tries per task must be between 1 and 10")
         elif req.kind in FILE_KINDS:
             if req.kind == "coverage" and not cfg_path(req.config or "").exists():
                 raise HTTPException(400, "Pick the brand config")
@@ -971,6 +1003,30 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             i["owner"] = st.get(i["id"], {}).get("owner")
         return res
 
+    @app.post("/api/fix-prompt")
+    def fix_prompt(body: FixPromptBody):
+        """Instructions for a coding agent, from the open issues or the ones picked."""
+        from . import fixprompt
+        iss = list_issues(run=body.run, project=body.project)["issues"]
+        if body.ids is not None:
+            iss = [i for i in iss if i["id"] in set(body.ids)]
+        targets = sorted({insights.host(i["target"]) for i in iss if i.get("target")})
+        return fixprompt.build(iss, targets[0] if len(targets) == 1 else None)
+
+    @app.get("/api/audiences")
+    def audiences_view(project: str | None = None):
+        """How crawlers, answer engines and task agents each get on, from the latest scans."""
+        from . import audiences
+        match = project_match(project)
+        metas = [m for m in runs.metas() if m["kind"] in ("ai_access", "visibility", "accuracy", "magpie") and (not match or match(m))]
+        if not match:       # with no project picked, don't mix sites: use the one scanned last
+            site = next((insights.host(m["target"]) for m in metas if m["kind"] in ("magpie", "ai_access")), None)
+            metas = [m for m in metas if m["kind"] in ("visibility", "accuracy") or insights.host(m["target"]) == site]
+        latest: dict = {}
+        for m in metas:
+            if m["kind"] not in latest:
+                latest[m["kind"]] = {**runs.load(m["id"]), "_meta": m}
+        return audiences.build(latest)
 
     @app.put("/api/issue-state")
     def set_issue_state(body: IssueState):

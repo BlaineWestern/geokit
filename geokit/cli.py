@@ -246,7 +246,16 @@ def main(argv=None):
     mg.add_argument("--as", dest="user_agents", default="browser",
                     help="Comma list: browser, ChatGPT-User, Claude-User, Perplexity-User")
     mg.add_argument("--max-steps", type=int, default=15)
+    mg.add_argument("--browser", action="store_true",
+                    help="Click through the site in a real browser and save a video and screenshots (needs Playwright)")
+    mg.add_argument("--repeats", type=int, default=1, help="Tries per task, 1 to 10. Use 3 with --agent claude, which varies")
+    mg.add_argument("--media-dir", default="geokit-out/agent-media", help="Where --browser saves videos and screenshots")
     mg.add_argument("-o", "--out")
+
+    fp = sub.add_parser("fix-prompt", help="Turn scan results into instructions for Claude Code, Cursor or Codex")
+    fp.add_argument("files", nargs="+", help="Results saved by geokit (audit, ai-access, agents...)")
+    fp.add_argument("--limit", type=int, default=25, help="Most issues to include")
+    fp.add_argument("-o", "--out", help="Write a Markdown file instead of printing")
 
     ps = sub.add_parser("prompts", help="Build a prompt strategy (Light: 25, In-depth: 100) to track")
     ps.add_argument("config")
@@ -525,18 +534,39 @@ def main(argv=None):
         cfg = magpie.load_tasks(args.config)
         tasks = cfg.get("tasks") or cfg.get("agent_tasks") or []
         site = args.site or cfg.get("site")
+        if not 1 <= args.repeats <= 10:
+            sys.exit("--repeats must be between 1 and 10")
         if not site:
             sys.exit("Give the site with --site or site: in the config")
         res = magpie.run(site, tasks, args.agent, [u.strip() for u in args.user_agents.split(",")], args.max_steps,
+                         repeats=args.repeats, live=args.browser, media_dir=args.media_dir if args.browser else None,
                          progress=lambda ua, g, ok: _prog(ua, g[:60], None if ok else "failed"))
         s = res["summary"]
-        print(f"Agents completed {s['succeeded']}/{s['tasks']} tasks ({s['score']}%), "
+        print(f"Agents completed {s['succeeded']}/{s['counted']} tasks ({s['score']}%), "
               f"{s.get('likely', 0)} more likely (judged on matching words: check by hand)")
         for r_ in res["results"]:
-            tag = "ok  " if r_.get("verified") else "LIKELY" if r_["success"] else "FAIL"
-            print(f"{tag} [{r_['user_agent']}] {r_['goal']}" + (f" -> {r_.get('answer_url')}" if r_["success"] else "")
-                  + ("" if r_["success"] else f" — {r_.get('reason')}"))
+            tag = r_["verdict"].upper() + (f" {r_['passed']}/{r_['counted']}" if r_["runs"] > 1 else "")
+            print(f"{tag:<12} [{r_['user_agent']}] {r_['goal']}" + (f" -> {r_.get('answer_url')}" if r_["success"] else "")
+                  + ("" if r_["success"] else f": {r_.get('cause_label')} ({r_.get('reason')})"))
+        if args.browser:
+            print(res["video_note"] or f"Videos and screenshots are in {args.media_dir}", file=sys.stderr)
         _write(res, args.out, "geokit-out/agents.json")
+    elif args.cmd == "fix-prompt":
+        from . import fixprompt, issues as issue_model
+        from .report import kind as detect_kind
+        found, sites = [], set()
+        for name in args.files:
+            d = json.loads(Path(name).read_text())
+            found += issue_model.from_run(d, detect_kind(d))
+            sites.add(d.get("site") or d.get("url") or d.get("start_url"))
+        res = fixprompt.build(found, next(iter(sites)) if len(sites) == 1 else None, args.limit)
+        if not res["prompt"]:
+            sys.exit("Nothing to fix in the code: no open issues in these files")
+        if args.out:
+            Path(args.out).write_text(res["prompt"])
+        else:
+            print(res["prompt"])
+        print(f"{res['included']} issues, {res['left_out']} left out, {res['not_code']} that code can't fix", file=sys.stderr)
     elif args.cmd == "prompts":
         from . import prompts
         res = prompts.run(args.config, args.site, args.tier, args.gsc, args.autocomplete, args.claude)

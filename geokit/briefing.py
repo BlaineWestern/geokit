@@ -152,13 +152,13 @@ def build(runs: list[dict], now: dt.datetime | None = None) -> dict:
     ag = _latest(runs, "magpie")
     if ag:
         s = ag[0]["summary"]
-        line = f"Agents completed {s['succeeded']} of {s['tasks']} tasks ({s['score']}%)."
+        line = f"Agents completed {s['succeeded']} of {s.get('counted', s['tasks'])} tasks ({s['score']}%)."
         if len(ag) == 2 and ag[1]["summary"].get("score") is not None and s.get("score") is not None:
             d = s["score"] - ag[1]["summary"]["score"]
             line += f" {'+' if d > 0 else ''}{d} pts since the last run."
             if d <= -20:
                 headline.append("AI agents are failing more tasks on the site.")
-        fails = list(dict.fromkeys(r["goal"] for r in ag[0]["results"] if not r["success"]))[:3]
+        fails = list(dict.fromkeys(r["goal"] for r in ag[0]["results"] if not r["success"] and r.get("verdict") != "inconclusive"))[:3]
         if fails:
             line += f" Failing: {'; '.join(fails)}."
         items.append({"section": "AI agents", "lines": [line]})
