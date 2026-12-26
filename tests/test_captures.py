@@ -176,7 +176,7 @@ def test_carousel_reveal_css():
 @pytest.mark.skipif(not __import__("geokit.render", fromlist=["x"]).browser_available(), reason="needs Chrome")
 def test_photo_slider_one_slide_wide():
     """Propellernet-style slide: absolute photo behind relatively positioned headline, no carousel settings."""
-    from playwright.sync_api import sync_playwright
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
     from geokit.render import browser_kw
     slide = ('<li class="splide__slide" style="position:relative;height:500px"><img src="data:image/svg+xml,'
              '%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%221600%22 height=%22700%22/%3E" '
