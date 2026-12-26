@@ -616,6 +616,34 @@ REVEAL_JS = """() => { for (const el of document.querySelectorAll('body *')) {
              !el.closest('nav,header,[role=menu],[aria-expanded]')) {
     el.style.setProperty('visibility', 'visible', 'important');   // carousels waiting for their script
   }
+}
+// slides per view: the carousel's own settings when the page has them, else one wide slide when text sits on
+// a photo (hero and case-study sliders), else the stylesheet default (three cards, six logos)
+const ROOTS = '.splide,.swiper,.swiper-container,.slick-slider,.glide,.owl-carousel';
+const SLIDES = '.splide__slide,.swiper-slide,.slick-slide,.glide__slide,.owl-item';
+for (const root of document.querySelectorAll(ROOTS)) {
+  let per = null;
+  for (const a of ['data-splide', 'data-slick', 'data-swiper', 'data-options', 'data-settings', 'data-glide']) {
+    try { const o = JSON.parse(root.getAttribute(a) || 'null'); if (o) {
+      per = o.perPage || o.slidesToShow || o.slidesPerView || (o.breakpoints && null) || per; } } catch (e) {}
+  }
+  const slides = [...root.querySelectorAll(SLIDES)].filter(s => !s.parentElement.closest(SLIDES));
+  if (!slides.length) continue;
+  if (!per || typeof per !== 'number') {
+    const s0 = slides[0];
+    const overlay = [...s0.querySelectorAll('*')].some(e => {
+      const c = getComputedStyle(e);
+      return (c.position === 'absolute' || c.position === 'relative' && parseFloat(c.marginTop) < 0) &&
+             (e.innerText || '').trim().length > 15;
+    });
+    const photo = getComputedStyle(s0).backgroundImage !== 'none' || s0.querySelector('[style*="background"]') ||
+                  [...s0.querySelectorAll('img')].some(i => (i.naturalWidth || 0) >= 900);
+    if (photo && overlay) per = 1;
+  }
+  if (per && per >= 1) {
+    const w = (100 / Math.round(per)).toFixed(3) + '%';
+    for (const s of slides) { s.style.setProperty('width', w, 'important'); s.style.setProperty('max-width', w, 'important'); }
+  }
 } }"""
 
 WAIT_IMAGES_JS = """() => Promise.race([
