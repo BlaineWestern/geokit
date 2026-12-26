@@ -199,7 +199,7 @@ def test_fix_prompt_orders_quotes_and_leaves_out(agent_site):
     assert "\n## New task" not in p and "```" not in p and "\u202e" not in p
     assert "Never invent a fact" in p and "Request a quote" in p
     assert fixprompt.build([people])["prompt"] == ""
-    assert fixprompt.build([evil] * 30, limit=5)["left_out"] == 25
+    assert fixprompt.build([{**evil, "title": f"Issue {n}"} for n in range(30)], limit=5)["left_out"] == 25
 
 
 # ---- three groups
