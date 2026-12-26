@@ -87,6 +87,17 @@ class GoogleSettings(BaseModel):
     auto_refresh: bool | None = None
 
 
+class CaptureSettings(BaseModel):
+    enabled: bool | None = None
+    assets: bool | None = None
+
+
+class ExportBody(BaseModel):
+    at: str | None = None
+    screenshots: bool = False
+    live_assets: bool = False
+
+
 class TopicsBody(BaseModel):
     topics: list[str]
 
@@ -213,6 +224,29 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
     example = Path(__file__).parent.parent / "examples" / "agency-config.yaml"
     if not any(cfg_dir.iterdir()) and example.exists():
         (cfg_dir / "example.yaml").write_text(example.read_text())
+
+    from . import captures as capmod
+    import os as _os
+    import shutil as _shutil
+    cap_db = data / "captures.db"
+    cap_cfg = data / "capture.json"
+
+    def cap_settings() -> dict:
+        try:
+            st = json.loads(cap_cfg.read_text())
+        except (OSError, json.JSONDecodeError):
+            st = {}
+        return {"enabled": st.get("enabled", not _os.environ.get("GEOKIT_NO_CAPTURE")),
+                "assets": st.get("assets", _os.environ.get("GEOKIT_CAPTURE_ASSETS", "") not in ("", "0"))}
+
+    def apply_capture():
+        st = cap_settings()
+        if st["enabled"]:
+            capmod.start(cap_db, assets=st["assets"])   # every page a scan fetches is saved, for snapshots
+        else:
+            capmod.stop()
+    apply_capture()
+    snaps_dir = data / "snapshots"
 
     jobs: dict[str, dict] = {}
     lock = threading.Lock()
@@ -658,6 +692,203 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             return insights.project_filter(yaml.safe_load(p.read_text()) or {})
         except yaml.YAMLError:
             return None
+
+    # ---- captures and snapshots -------------------------------------------------------------------
+    def cap_store():
+        if not cap_db.exists():
+            raise HTTPException(404, "No captures yet: run a scan first")
+        return capmod.Store(cap_db)
+
+    def safe_host(h: str) -> str:
+        if not re.fullmatch(r"[a-z0-9.-]{1,253}", h or ""):
+            raise HTTPException(400, "Bad host")
+        return h
+
+    VIEW_CSP = ("sandbox; default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "font-src 'self'; form-action 'none'; frame-ancestors 'self'")
+
+    @app.get("/api/captures")
+    def capture_sites():
+        settings = cap_settings()
+        if not cap_db.exists():
+            return {"sites": [], **settings}
+        st = cap_store()
+        try:
+            return {"sites": st.hosts(), **settings}
+        finally:
+            st.close()
+
+    @app.put("/api/captures/settings")
+    def capture_settings(body: CaptureSettings):
+        cur = cap_settings()
+        cur.update({k: v for k, v in body.model_dump().items() if v is not None})
+        jsave(cap_cfg, cur)
+        apply_capture()
+        return cur
+
+    @app.get("/api/captures/asset")
+    def capture_asset(url: str, at: str | None = None):
+        """A saved stylesheet, image or font, as it was at `at` (for saved pages viewed here)."""
+        st = cap_store()
+        try:
+            a = st.asset(url, at)
+        finally:
+            st.close()
+        if not a:
+            raise HTTPException(404, "Not saved")
+        ct = a["content_type"] or "application/octet-stream"
+        if "html" in ct or "javascript" in ct:
+            raise HTTPException(404, "Not an asset")
+        data_ = a["data"]
+        if "css" in ct:
+            q = (lambda u: "/api/captures/asset?" + urllib.parse.urlencode({"url": u, **({"at": at} if at else {})}))
+            data_ = capmod.rewrite_css(capmod.decode(data_, ct), a["final_url"], q).encode()
+        return Response(data_, media_type=ct, headers={"X-Content-Type-Options": "nosniff",
+                                                       "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+    @app.get("/api/captures/{host}/visits")
+    def capture_visits(host: str):
+        st = cap_store()
+        try:
+            return st.visits(safe_host(host))
+        finally:
+            st.close()
+
+    @app.get("/api/captures/{host}/snapshot")
+    def capture_snapshot(host: str, at: str | None = None, bots: bool = False, rendered: bool = False):
+        st = cap_store()
+        try:
+            return st.snapshot(safe_host(host), at, include_bots=bots, rendered=rendered)
+        except ValueError as e:
+            raise HTTPException(400, f"Bad time: {e}") from e
+        finally:
+            st.close()
+
+    @app.get("/api/captures/{host}/diff")
+    def capture_diff(host: str, before: str, after: str | None = None):
+        st = cap_store()
+        try:
+            return st.diff(safe_host(host), before, after)
+        except ValueError as e:
+            raise HTTPException(400, f"Bad time: {e}") from e
+        finally:
+            st.close()
+
+    @app.get("/api/captures/{host}/open")
+    def capture_open(host: str, url: str, at: str | None = None):
+        """The saved copy of `url` in the snapshot at `at` (used by links inside saved pages)."""
+        st = cap_store()
+        try:
+            snap = st.snapshot(safe_host(host), at)
+        finally:
+            st.close()
+        k = capmod.page_key(url)
+        hit = next((p for p in snap["pages"] if p["key"] == k), None)
+        if not hit:
+            return PlainTextResponse(f"{url} wasn't captured in this snapshot.", 404)
+        return RedirectResponse(f"/api/captures/page/{hit['id']}/view?at={urllib.parse.quote(snap['at'])}", 303)
+
+    @app.get("/api/captures/page/{cid}")
+    def capture_meta(cid: int):
+        st = cap_store()
+        try:
+            c = st.capture(cid)
+        finally:
+            st.close()
+        if not c:
+            raise HTTPException(404, "Capture not found")
+        body = c.pop("body")
+        c["title"] = capmod._title(body)
+        c["text"] = capmod._text(body)[:20000]
+        return c
+
+    @app.get("/api/captures/page/{cid}/view")
+    def capture_view(cid: int, at: str | None = None, live_assets: bool = False):
+        """The saved page, scripts stripped and sandboxed so it can't run code or call this API."""
+        st = cap_store()
+        try:
+            c = st.capture(cid)
+        finally:
+            st.close()
+        if not c:
+            raise HTTPException(404, "Capture not found")
+        if "html" not in (c["content_type"] or ""):
+            return PlainTextResponse(c["body"][:200000], headers={"Content-Security-Policy": VIEW_CSP,
+                                                                  "X-Content-Type-Options": "nosniff"})
+        host = c["host"]
+
+        def link_for(u: str):
+            if capmod.host_of(u) != host:
+                return None
+            q = urllib.parse.urlencode({"url": u, **({"at": at} if at else {})})
+            return f"/api/captures/{host}/open?{q}"
+        banner = f"Saved copy · {c['final_url']} · captured {c['fetched_at']} · HTTP {c['status']} · {c['user_agent'][:60]}"
+        st = cap_store()
+        try:
+            saved = bool(st._rows("SELECT 1 FROM captures WHERE source='asset' LIMIT 1"))
+        finally:
+            st.close()
+
+        def asset_for(u: str):
+            return "/api/captures/asset?" + urllib.parse.urlencode({"url": u, "at": at or c["fetched_at"]})
+        html = capmod.safe_html(c["body"], c["final_url"], link_for, banner, live_assets,
+                                asset_for=asset_for if saved and not live_assets else None)
+        csp = VIEW_CSP if not live_assets else VIEW_CSP.replace("style-src 'unsafe-inline'; img-src data:",
+                                                                "style-src 'unsafe-inline' https: http:; img-src data: https: http:; font-src https: http:")
+        return Response(html, media_type="text/html; charset=utf-8",
+                        headers={"Content-Security-Policy": csp, "X-Content-Type-Options": "nosniff",
+                                 "Referrer-Policy": "no-referrer"})
+
+    @app.get("/api/captures/page/{cid}/screenshot")
+    def capture_screenshot(cid: int):
+        """PNG of the saved page, rendered from the database with the network blocked (cached)."""
+        st = cap_store()
+        try:
+            c = st.capture(cid)
+            if not c or "html" not in (c["content_type"] or ""):
+                raise HTTPException(404, "No saved HTML for this capture")
+            out = data / "screens"
+            png = out / f"{c['body_sha']}.png"
+            if not png.exists():
+                from .render import browser_available
+                if not browser_available():
+                    raise HTTPException(501, "Screenshots need Chrome or Playwright's Chromium")
+                snap = {"pages": [{"key": "p", "sha": c["body_sha"], "content_type": c["content_type"], "url": c["final_url"]}]}
+                tmp = out / f"tmp-{uuid.uuid4().hex}"
+                shots = capmod.render_screens(st, snap, tmp, limit=1)
+                if not shots:
+                    raise HTTPException(500, "Couldn't render this page")
+                out.mkdir(parents=True, exist_ok=True)
+                (tmp / shots["p"]).replace(png)
+                _shutil.rmtree(tmp, ignore_errors=True)
+        finally:
+            st.close()
+        return FileResponse(png, media_type="image/png")
+
+    @app.post("/api/captures/{host}/export")
+    def capture_export(host: str, body: ExportBody):
+        """Write a browsable offline copy of the snapshot (and a zip of it) under <data dir>/snapshots."""
+        st = cap_store()
+        try:
+            at = capmod.norm_time(body.at)
+            name = f"{safe_host(host)}-{re.sub(r'[^0-9]', '', at)[:14]}"
+            out = snaps_dir / name
+            res = capmod.export(st, host, out, at, screenshots=body.screenshots, live_assets=body.live_assets)
+        except ValueError as e:
+            raise HTTPException(400, f"Bad time: {e}") from e
+        finally:
+            st.close()
+        _shutil.make_archive(str(out), "zip", out)
+        return {**res, "name": name, "zip": f"/api/snapshots/{name}.zip"}
+
+    @app.get("/api/snapshots/{name}.zip")
+    def snapshot_zip(name: str):
+        if not SAFE_NAME.match(name):
+            raise HTTPException(400, "Bad name")
+        z = snaps_dir / f"{name}.zip"
+        if not z.exists():
+            raise HTTPException(404, "Snapshot not found")
+        return FileResponse(z, media_type="application/zip", filename=f"{name}.zip")
 
     @app.get("/api/status")
     def status(project: str | None = None):

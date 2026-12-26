@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import sys
 from pathlib import Path
@@ -21,7 +22,34 @@ def _prog(*parts):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="geokit", description="Technical SEO, AI search and GEO toolkit")
+    ap.add_argument("--capture", metavar="DB", help="Save every page fetched to this SQLite database "
+                    "(or set GEOKIT_CAPTURE_DB); build snapshots from it with `geokit snapshot`")
+    ap.add_argument("--capture-assets", action="store_true",
+                    help="With --capture, also save each page's CSS, images and fonts (snapshots then look as the site did)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sn = sub.add_parser("snapshot", help="Snapshots of sites built from saved captures (see --capture)")
+    sn.add_argument("--db", default=os.environ.get("GEOKIT_CAPTURE_DB") or "geokit-data/captures.db")
+    snsub = sn.add_subparsers(dest="scmd", required=True)
+    snsub.add_parser("sites", help="Sites in the capture database")
+    sv_ = snsub.add_parser("visits", help="When a site was captured (each visit is a snapshot point)")
+    sv_.add_argument("host")
+    sl = snsub.add_parser("show", help="Pages in a snapshot")
+    sl.add_argument("host")
+    sl.add_argument("--at", help="ISO time or date (default: now)")
+    sl.add_argument("--bots", action="store_true", help="Include captures made as AI crawlers")
+    sl.add_argument("-o", "--out")
+    se = snsub.add_parser("export", help="Browsable offline copy of a snapshot (+ screenshots)")
+    se.add_argument("host")
+    se.add_argument("--at")
+    se.add_argument("-o", "--out", required=True)
+    se.add_argument("--screenshots", action="store_true", help="Render a PNG per page from the saved HTML")
+    se.add_argument("--live-assets", action="store_true", help="Load CSS and images from the live site")
+    sd = snsub.add_parser("diff", help="What changed between two snapshots")
+    sd.add_argument("host")
+    sd.add_argument("--before", required=True)
+    sd.add_argument("--after")
+    sd.add_argument("-o", "--out")
 
     a = sub.add_parser("audit", help="Crawl a site and report technical SEO issues")
     a.add_argument("url")
@@ -259,7 +287,12 @@ def main(argv=None):
     sv.add_argument("--port", type=int, default=8000)
 
     args = ap.parse_args(argv)
+    if args.capture:
+        from . import captures
+        captures.start(args.capture, assets=args.capture_assets or None)
 
+    if args.cmd == "snapshot":
+        return _site_snapshot(args)
     if args.cmd == "audit":
         from . import audit
         res = audit.run(args.url, max_pages=args.max_pages, delay=args.delay, workers=args.workers,
@@ -635,6 +668,43 @@ def _google(args):
     elif args.gcmd == "use":
         s = google.save_settings(site=args.site, property=google.normalise_property(args.property) if args.property else None)
         print(f"Default site: {s.get('site') or 'none'} · default GA4 property: {s.get('property') or 'none'}")
+
+
+def _site_snapshot(args):
+    from . import captures
+    if not os.path.exists(args.db):
+        sys.exit(f"No capture database at {args.db}. Capture with: geokit --capture {args.db} audit <url>")
+    st = captures.Store(args.db)
+    if args.scmd == "sites":
+        for h in st.hosts():
+            print(f"{h['host']:<40} {h['pages']:>5} pages  {h['visits']:>3} visits  last {h['last']}")
+    elif args.scmd == "visits":
+        for v in st.visits(args.host):
+            print(f"{v['start']} → {v['end']}  {v['pages']} pages, {v['captures']} fetches")
+    elif args.scmd == "show":
+        snap = st.snapshot(args.host, args.at, include_bots=args.bots)
+        for p in snap["pages"]:
+            print(f"{str(p['status'] or 'ERR'):>4}  {p['url']}  {p['title'][:60]}")
+        s = snap["summary"]
+        print(f"{s['pages']} pages, {s['errors']} errors, as at {snap['at']}")
+        if args.out:
+            _write(snap, args.out, args.out)
+    elif args.scmd == "export":
+        r = captures.export(st, args.host, args.out, args.at, screenshots=args.screenshots, live_assets=args.live_assets)
+        print(f"{r['pages']} pages, {r['screenshots']} screenshots → {r['dir']}/index.html")
+    elif args.scmd == "diff":
+        d = st.diff(args.host, args.before, args.after)
+        s = d["summary"]
+        print(f"{d['before']} → {d['after']}: {s['added']} added, {s['removed']} removed, {s['changed']} changed, {s['same']} same")
+        for p in d["added"]:
+            print(f"  + {p['url']}")
+        for p in d["removed"]:
+            print(f"  - {p['url']}")
+        for c in d["changed"]:
+            print(f"  ~ {c['url']}  ({'; '.join(c['why'])})")
+        if args.out:
+            _write(d, args.out, args.out)
+    st.close()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,592 @@
+"""Captures: every page geokit fetches, saved to a local SQLite database, and snapshots built from it.
+
+Turn capture on with `geokit --capture DB ...`, GEOKIT_CAPTURE_DB, or by running scans from the
+dashboard (it saves to <data dir>/captures.db). Each fetch keeps the address asked for, the final
+address, status, headers, the HTML/text body (stored once per unique body, compressed), how long it
+took, which user agent asked, and when.
+
+A snapshot is a site as geokit saw it at a moment: for each address, the latest capture at or before
+that time. Visits are captures of one host with no gap over VISIT_GAP between them; each visit is a
+natural snapshot point. Snapshots can be listed, compared (pages added, removed, changed), exported
+as a browsable offline folder (scripts stripped, links pointing at the saved copies), and rendered to
+screenshots from the saved HTML with the network switched off.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import difflib
+import hashlib
+import html as htmllib
+import json
+import os
+import re
+import sqlite3
+import threading
+import zlib
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
+VISIT_GAP = dt.timedelta(minutes=30)
+BOT_WORDS = re.compile(r"bot|crawler|spider|-user\b|gptbot|claudebot|perplexity|bytespider|ccbot", re.I)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS bodies (sha TEXT PRIMARY KEY, data BLOB NOT NULL, size INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS captures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  url TEXT NOT NULL, final_url TEXT NOT NULL, host TEXT NOT NULL, status INTEGER,
+  content_type TEXT, headers TEXT, body_sha TEXT, size INTEGER, elapsed_ms INTEGER,
+  user_agent TEXT, is_bot INTEGER NOT NULL DEFAULT 0, redirects TEXT, error TEXT,
+  source TEXT, fetched_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS captures_host_time ON captures(host, fetched_at);
+CREATE INDEX IF NOT EXISTS captures_url ON captures(final_url);
+"""
+
+
+def host_of(url: str) -> str:
+    h = (urlparse(url).hostname or "").lower()
+    return h[4:] if h.startswith("www.") else h
+
+
+def page_key(url: str) -> str:
+    """One key per page: host without www, path without trailing slash, plus the query."""
+    p = urlparse(url)
+    path = p.path.rstrip("/") or "/"
+    return host_of(url) + path + (f"?{p.query}" if p.query else "")
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def norm_time(at: str | None) -> str:
+    """ISO time in UTC as stored; a bare date means the end of that day; None means now."""
+    if not at:
+        return _now()
+    if len(at) == 10:
+        at += "T23:59:59"
+    return _parse_time(at).astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _parse_time(s: str | None) -> dt.datetime | None:
+    if not s:
+        return None
+    t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+class Store:
+    """A capture database. Safe to share across threads."""
+
+    def __init__(self, path: str | Path, assets: bool = False):
+        self.path = str(path)
+        self.assets = assets                 # also save each page's CSS, images and fonts
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(self.path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        with self._lock:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.executescript(SCHEMA)
+
+    def close(self):
+        with self._lock:
+            self._db.close()
+
+    # ---- writing -------------------------------------------------------------------------------
+    def add(self, *, url: str, final_url: str, status: int | None, headers: dict | None = None,
+            body: str | bytes = "", elapsed_ms: int = 0, user_agent: str = "", redirects=None, error: str | None = None,
+            source: str | None = None, fetched_at: str | None = None) -> int:
+        headers = {k: v for k, v in (headers or {}).items() if k.lower() not in PRIVATE_HEADERS}
+        sha = None
+        raw = body if isinstance(body, bytes) else body.encode("utf-8", "replace") if body else b""
+        raw = raw[:MAX_BODY]
+        if raw:
+            sha = hashlib.sha256(raw).hexdigest()
+        with self._lock:
+            if sha:
+                self._db.execute("INSERT OR IGNORE INTO bodies(sha, data, size) VALUES (?,?,?)",
+                                 (sha, zlib.compress(raw, 6), len(raw)))
+            cur = self._db.execute(
+                "INSERT INTO captures(url, final_url, host, status, content_type, headers, body_sha, size, elapsed_ms,"
+                " user_agent, is_bot, redirects, error, source, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (url, final_url or url, host_of(final_url or url), status, headers.get("content-type", ""),
+                 json.dumps(headers), sha, len(raw), elapsed_ms, user_agent,
+                 1 if BOT_WORDS.search(user_agent or "") else 0, json.dumps(redirects or []), error, source,
+                 fetched_at or _now()))
+            self._db.commit()
+            return cur.lastrowid
+
+    def record(self, fetched, user_agent: str, source: str | None = None, raw: bytes | None = None):
+        self._record(fetched, user_agent, source, raw)
+        if self.assets and fetched.ok and fetched.is_html and fetched.text and not BOT_WORDS.search(user_agent or ""):
+            save_assets(self, fetched.final_url, fetched.text, _session(), user_agent)
+
+    def _record(self, fetched, user_agent: str, source: str | None = None, raw: bytes | None = None):
+        """Save an http.Fetched. `raw` is the response as sent (kept as bytes: decoding guesses the charset)."""
+        self.add(url=fetched.url, final_url=fetched.final_url, status=fetched.status, headers=fetched.headers,
+                 body=raw if raw is not None else fetched.text, elapsed_ms=fetched.elapsed_ms, user_agent=user_agent,
+                 redirects=fetched.redirects, error=fetched.error, source=source)
+
+    # ---- reading -------------------------------------------------------------------------------
+    def _rows(self, sql: str, args=()) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute(sql, args).fetchall()]
+
+    def raw(self, sha: str | None) -> bytes:
+        if not sha:
+            return b""
+        with self._lock:
+            r = self._db.execute("SELECT data FROM bodies WHERE sha=?", (sha,)).fetchone()
+        return zlib.decompress(r["data"]) if r else b""
+
+    def body(self, sha: str | None, content_type: str = "") -> str:
+        """The saved body as text, decoded with the charset the server sent, else the page's <meta charset>,
+        else UTF-8."""
+        return decode(self.raw(sha), content_type)
+
+    def capture(self, cid: int) -> dict | None:
+        rows = self._rows("SELECT * FROM captures WHERE id=?", (cid,))
+        if not rows:
+            return None
+        c = _decode(rows[0])
+        c["body"] = self.body(c["body_sha"], c["content_type"])
+        return c
+
+    def asset(self, url: str, at: str | None = None) -> dict | None:
+        """The latest saved copy of a stylesheet, image or font at or before `at`."""
+        rows = self._rows("SELECT * FROM captures WHERE source='asset' AND (url=? OR final_url=?) AND fetched_at<=?"
+                          " AND status BETWEEN 200 AND 299 ORDER BY fetched_at DESC LIMIT 1", (url, url, norm_time(at)))
+        if not rows:
+            return None
+        r = _decode(rows[0])
+        r["data"] = self.raw(r["body_sha"])
+        return r
+
+    def has_asset(self, url: str, within: dt.timedelta = dt.timedelta(hours=12)) -> bool:
+        since = (dt.datetime.now(dt.timezone.utc) - within).isoformat(timespec="seconds")
+        return bool(self._rows("SELECT 1 FROM captures WHERE source='asset' AND url=? AND fetched_at>=? LIMIT 1",
+                               (url, since)))
+
+    def hosts(self) -> list[dict]:
+        rows = self._rows("SELECT host, COUNT(*) n, COUNT(DISTINCT final_url) pages, MIN(fetched_at) first,"
+                          " MAX(fetched_at) last FROM captures WHERE COALESCE(source,'')!='asset'"
+                          " GROUP BY host ORDER BY last DESC")
+        for r in rows:
+            r["visits"] = len(self.visits(r["host"]))
+        return rows
+
+    def visits(self, host: str) -> list[dict]:
+        """Capture sessions for a host, newest first: runs of captures with no gap over VISIT_GAP."""
+        rows = self._rows("SELECT fetched_at, final_url, source FROM captures WHERE host=? AND "
+                          "COALESCE(source,'')!='asset' ORDER BY fetched_at",
+                          (host_of("https://" + host) if "://" not in host else host_of(host),))
+        out: list[dict] = []
+        for r in rows:
+            t = _parse_time(r["fetched_at"])
+            if out and t - _parse_time(out[-1]["end"]) <= VISIT_GAP:
+                v = out[-1]
+                v["end"] = r["fetched_at"]
+                v["captures"] += 1
+                v["_pages"].add(page_key(r["final_url"]))
+                if r["source"]:
+                    v["_sources"].add(r["source"])
+            else:
+                out.append({"start": r["fetched_at"], "end": r["fetched_at"], "captures": 1,
+                            "_pages": {page_key(r["final_url"])}, "_sources": {r["source"]} if r["source"] else set()})
+        for v in out:
+            v["pages"] = len(v.pop("_pages"))
+            v["sources"] = sorted(v.pop("_sources"))
+        return out[::-1]
+
+    def snapshot(self, host: str, at: str | None = None, include_bots: bool = False, rendered: bool = False) -> dict:
+        """The site as captured at `at` (default: now): the latest capture of each page at or before it.
+        Bot user agents (AI crawler probes) are left out unless include_bots, so a page blocked only for
+        GPTBot doesn't replace what a browser saw."""
+        h = host_of("https://" + host) if "://" not in host else host_of(host)
+        at = norm_time(at)
+        rows = self._rows("SELECT * FROM captures WHERE host=? AND fetched_at<=? " +
+                          ("" if include_bots else "AND is_bot=0 ") +
+                          ("AND source='rendered' " if rendered else "AND COALESCE(source,'') NOT IN ('rendered','asset') ") +
+                          "ORDER BY fetched_at", (h, at))
+        latest: dict[str, dict] = {}
+        for r in rows:
+            k = page_key(r["final_url"])
+            prev = latest.get(k)
+            # a successful capture isn't replaced by a later failed fetch of the same page (timeouts happen)
+            if prev and prev["status"] and 200 <= prev["status"] < 300 and not r["status"]:
+                continue
+            latest[k] = r
+        pages = []
+        for k, r in sorted(latest.items()):
+            c = _decode(r)
+            body = self.body(c["body_sha"], c["content_type"]) if "html" in (c["content_type"] or "") else ""
+            pages.append({"key": k, "id": c["id"], "url": c["final_url"], "status": c["status"],
+                          "content_type": c["content_type"], "fetched_at": c["fetched_at"], "size": c["size"],
+                          "sha": c["body_sha"], "user_agent": c["user_agent"], "source": c["source"],
+                          "error": c["error"], "title": _title(body), "words": len(_text(body).split())})
+        return {"host": h, "at": at, "pages": pages,
+                "summary": {"pages": len(pages), "ok": sum(1 for p in pages if p["status"] and p["status"] < 400),
+                            "errors": sum(1 for p in pages if not p["status"] or p["status"] >= 400),
+                            "first": min((p["fetched_at"] for p in pages), default=None),
+                            "last": max((p["fetched_at"] for p in pages), default=None)}}
+
+    def diff(self, host: str, before: str, after: str | None = None) -> dict:
+        """What changed between two snapshots: pages added, removed, changed (status, title or text)."""
+        a = {p["key"]: p for p in self.snapshot(host, before)["pages"]}
+        b = {p["key"]: p for p in self.snapshot(host, after)["pages"]}
+        added = [b[k] for k in sorted(set(b) - set(a))]
+        removed = [a[k] for k in sorted(set(a) - set(b))]
+        changed = []
+        for k in sorted(set(a) & set(b)):
+            x, y = a[k], b[k]
+            if x["sha"] == y["sha"] and x["status"] == y["status"]:
+                continue
+            why = []
+            if x["status"] != y["status"]:
+                why.append(f"status {x['status']} → {y['status']}")
+            if x["title"] != y["title"]:
+                why.append("title changed")
+            tx, ty = _text(self.body(x["sha"], x["content_type"])), _text(self.body(y["sha"], y["content_type"]))
+            ratio = difflib.SequenceMatcher(None, tx.split(), ty.split(), autojunk=False).ratio() if tx or ty else 1.0
+            if ratio < 0.999:
+                why.append(f"text {round((1 - ratio) * 100)}% different")
+            if not why:
+                continue            # markup-only change (a cache-busting token, a nonce): not worth showing
+            changed.append({"key": k, "url": y["url"], "before": x, "after": y, "why": why,
+                            "text_change": round((1 - ratio) * 100),
+                            "diff": _text_diff(tx, ty)})
+        changed.sort(key=lambda c: -c["text_change"])
+        return {"host": host_of("https://" + host) if "://" not in host else host_of(host), "before": norm_time(before),
+                "after": norm_time(after), "added": added, "removed": removed, "changed": changed,
+                "summary": {"added": len(added), "removed": len(removed), "changed": len(changed),
+                            "same": len(set(a) & set(b)) - len(changed)}}
+
+
+PRIVATE_HEADERS = {"set-cookie", "cookie", "authorization", "proxy-authorization"}
+MAX_BODY = 5_000_000
+
+
+def decode(raw: bytes, content_type: str = "") -> str:
+    m = re.search(r"charset=([\w-]+)", content_type or "", re.I) or \
+        re.search(rb"<meta[^>]+charset=[\"']?([\w-]+)", raw[:4096], re.I)
+    cs = m.group(1) if m else "utf-8"
+    cs = cs.decode() if isinstance(cs, bytes) else cs
+    try:
+        return raw.decode(cs, "replace")
+    except LookupError:
+        return raw.decode("utf-8", "replace")
+
+
+def _decode(r: dict) -> dict:
+    r = dict(r)
+    r["headers"] = json.loads(r.get("headers") or "{}")
+    r["redirects"] = json.loads(r.get("redirects") or "[]")
+    return r
+
+
+TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+STRIP = re.compile(r"<(script|style|noscript|template|svg)\b.*?</\1\s*>", re.I | re.S)
+
+
+def _title(html: str) -> str:
+    m = TITLE.search(html or "")
+    return htmllib.unescape(re.sub(r"\s+", " ", m.group(1))).strip() if m else ""
+
+
+def _text(html: str) -> str:
+    t = STRIP.sub(" ", html or "")
+    t = re.sub(r"<[^>]+>", " ", t)
+    return re.sub(r"\s+", " ", htmllib.unescape(t)).strip()
+
+
+def _text_diff(a: str, b: str, limit: int = 40) -> list[dict]:
+    """Sentence-level changes, at most `limit`."""
+    sa = re.split(r"(?<=[.!?])\s+", a) if a else []
+    sb = re.split(r"(?<=[.!?])\s+", b) if b else []
+    out = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, sa, sb, autojunk=False).get_opcodes():
+        if op in ("delete", "replace"):
+            out += [{"op": "removed", "text": s} for s in sa[i1:i2]]
+        if op in ("insert", "replace"):
+            out += [{"op": "added", "text": s} for s in sb[j1:j2]]
+        if len(out) >= limit:
+            break
+    return out[:limit]
+
+
+# ---- styles, images and fonts --------------------------------------------------------------------
+LINK_CSS = re.compile(r"<link\b[^>]*>", re.I)
+IMG_SRC = re.compile(r"<(?:img|source)\b[^>]*?\s(?:src|srcset)\s*=\s*[\"']([^\"']+)[\"']", re.I)
+CSS_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", re.I)
+CSS_IMPORT = re.compile(r"@import\s+(?:url\()?['\"]?([^'\")\s;]+)", re.I)
+ASSET_TYPES = ("text/css", "image/", "font/", "application/font", "application/x-font", "application/vnd.ms-fontobject")
+
+
+def asset_urls(html: str, base: str) -> list[str]:
+    out = []
+    for tag in LINK_CSS.findall(html or ""):
+        if re.search(r"rel\s*=\s*[\"']?[^\"'>]*\b(stylesheet|icon|preload)\b", tag, re.I):
+            m = re.search(r"href\s*=\s*[\"']([^\"']+)", tag, re.I)
+            if m:
+                out.append(urljoin(base, htmllib.unescape(m.group(1))))
+    for v in IMG_SRC.findall(html or ""):
+        first = htmllib.unescape(v).split(",")[0].strip().split(" ")[0]
+        if first and not first.startswith("data:"):
+            out.append(urljoin(base, first))
+    for v in CSS_URL.findall(" ".join(re.findall(r"<style\b[^>]*>(.*?)</style>", html or "", re.I | re.S)) +
+                             " ".join(re.findall(r"style\s*=\s*\"([^\"]*)\"", html or "", re.I))):
+        if not v.startswith("data:"):
+            out.append(urljoin(base, htmllib.unescape(v)))
+    return list(dict.fromkeys(u for u in out if u.startswith(("http://", "https://"))))
+
+
+def save_assets(store: "Store", page_url: str, html: str, session, user_agent: str, limit: int = 80,
+                timeout: float = 15.0) -> int:
+    """Fetch and save a page's stylesheets, images and fonts (and what its CSS pulls in, one level), so a
+    snapshot can be shown as it looked. Each asset is fetched at most once every 12 hours."""
+    queue, seen, n = asset_urls(html, page_url), set(), 0
+    while queue and n < limit:
+        u = queue.pop(0)
+        if u in seen:
+            continue
+        seen.add(u)
+        if store.has_asset(u):
+            continue
+        try:
+            r = session.get(u, headers={"User-Agent": user_agent}, timeout=timeout, stream=True)
+            raw = r.raw.read(MAX_BODY + 1, decode_content=True)
+            r.close()
+        except Exception:  # noqa: BLE001
+            continue
+        ct = r.headers.get("content-type", "").lower()
+        if not ct.startswith(ASSET_TYPES) and not re.search(r"\.(css|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf|ico)(\?|$)", u, re.I):
+            continue
+        store.add(url=u, final_url=r.url, status=r.status_code, headers={k.lower(): v for k, v in r.headers.items()},
+                  body=raw[:MAX_BODY], user_agent=user_agent, source="asset")
+        n += 1
+        if "css" in ct and r.status_code < 400:
+            css = decode(raw, ct)
+            queue += [urljoin(r.url, x) for x in CSS_URL.findall(css) + CSS_IMPORT.findall(css)
+                      if not x.startswith("data:")]
+    return n
+
+
+def rewrite_css(css: str, base: str, asset_for) -> str:
+    def fix(m):
+        v = m.group(1)
+        if v.startswith("data:"):
+            return m.group(0)
+        return f"url({json.dumps(asset_for(urljoin(base, v)) or '')})"
+    return CSS_URL.sub(fix, css)
+
+
+# ---- offline copies --------------------------------------------------------------------------------
+SCRIPT = re.compile(r"<script\b.*?</script\s*>|<script\b[^>]*/>", re.I | re.S)
+ON_ATTR = re.compile(r"\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
+HREF = re.compile(r"(\s(?:href|src)\s*=\s*)([\"'])(.*?)\2", re.I | re.S)
+
+
+OFFLINE_CSP = ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+               'style-src \'unsafe-inline\'; img-src data:; form-action \'none\'">')
+
+
+def safe_html(html: str, url: str, link_for=None, banner: str | None = None, live_assets: bool = False,
+              asset_for=None) -> str:
+    """A captured page made safe to open: scripts and on* handlers removed, links that point at another
+    captured page rewritten by `link_for(abs_url)`, others made absolute (they open the live site).
+    Stylesheets and images were not captured, so by default they are blocked (a page from last month
+    shouldn't wear today's CSS); live_assets loads them from the live site, and the banner says so."""
+    assets = set(asset_urls(html, url))
+    h = SCRIPT.sub("", html or "")
+    h = ON_ATTR.sub("", h)
+    h = re.sub(r"<base\b[^>]*>", "", h, flags=re.I)
+    h = re.sub(r"<meta[^>]+http-equiv\s*=\s*[\"']?refresh[^>]*>", "", h, flags=re.I)
+
+    def fix(m):
+        val = htmllib.unescape(m.group(3)).strip()
+        if not val or val.startswith(("#", "data:", "mailto:", "tel:")):
+            return m.group(0)
+        if val.lower().startswith("javascript:"):
+            return f"{m.group(1)}{m.group(2)}#{m.group(2)}"
+        absu = urljoin(url, val)
+        if absu in assets or (val.split(",")[0].strip().split(" ")[0] and urljoin(url, val.split(",")[0].strip().split(" ")[0]) in assets):
+            if live_assets or not asset_for:
+                return f"{m.group(1)}{m.group(2)}{htmllib.escape(absu, quote=True)}{m.group(2)}"
+            local = asset_for(urljoin(url, val.split(",")[0].strip().split(" ")[0]))
+            return f"{m.group(1)}{m.group(2)}{htmllib.escape(local or '', quote=True)}{m.group(2)}"
+        local = link_for(absu) if link_for else None
+        return f"{m.group(1)}{m.group(2)}{htmllib.escape(local or absu, quote=True)}{m.group(2)}"
+    h = HREF.sub(fix, h)
+    h = re.sub(r"\ssrcset\s*=\s*([\"']).*?\1", "", h, flags=re.I | re.S)   # src (rewritten above) is enough
+    if asset_for and not live_assets:
+        h = re.sub(r"(<style\b[^>]*>)(.*?)(</style>)", lambda m: m.group(1) + rewrite_css(m.group(2), url, asset_for)
+                   + m.group(3), h, flags=re.I | re.S)
+    if not live_assets and not asset_for:
+        h = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + OFFLINE_CSP, h, count=1, flags=re.I) \
+            if re.search(r"<head\b", h, re.I) else OFFLINE_CSP + h
+    if banner:
+        banner += (" · styles and images load from the live site today" if live_assets else
+                   " · styles and images from the saved copies" if asset_for else
+                   " · text and structure only (styles and images weren't captured)")
+        bar = ('<div style="all:initial;display:block;position:sticky;top:0;z-index:2147483647;background:#111;'
+               'color:#fff;font:13px/1.4 system-ui,sans-serif;padding:6px 12px">' + htmllib.escape(banner) + "</div>")
+        h = re.sub(r"(<body\b[^>]*>)", r"\1" + bar.replace("\\", "\\\\"), h, count=1, flags=re.I) \
+            if re.search(r"<body\b", h, re.I) else bar + h
+    return h
+
+
+def export(store: Store, host: str, out_dir: str | Path, at: str | None = None, screenshots: bool = False,
+           max_screens: int = 40, live_assets: bool = False) -> dict:
+    """Write a browsable offline copy of a snapshot: index.html, one file per page, manifest.json and,
+    with screenshots, a PNG per page rendered from the saved HTML with the network blocked."""
+    snap = store.snapshot(host, at)
+    out = Path(out_dir)
+    (out / "pages").mkdir(parents=True, exist_ok=True)
+    names = {p["key"]: f"pages/{i:04d}.html" for i, p in enumerate(snap["pages"])}
+
+    def link_for(u: str, depth: str = "../"):
+        k = page_key(u)
+        return depth + names[k] if k in names and host_of(u) == snap["host"] else None
+
+    files: dict[str, str | None] = {}
+
+    def asset_file(u: str, depth: str = "../") -> str | None:
+        """Write the saved copy of an asset into assets/ (CSS with its own url()s rewritten)."""
+        if u not in files:
+            files[u] = None
+            a = store.asset(u, snap["at"])
+            if a:
+                ext = (re.search(r"\.(css|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf|ico)(?:\?|$)", u, re.I) or
+                       re.search(r"/(css|png|jpeg|gif|webp|avif|svg\+xml|woff2?)", a["content_type"] or "") or [None, "bin"])[1]
+                name = f"assets/{a['body_sha'][:16]}.{ext.replace('svg+xml', 'svg').replace('jpeg', 'jpg')}"
+                (out / "assets").mkdir(exist_ok=True)
+                files[u] = name
+                data = a["data"]
+                if "css" in (a["content_type"] or "") or name.endswith(".css"):
+                    data = rewrite_css(decode(data, a["content_type"]), a["final_url"],
+                                       lambda x: (asset_file(x, "") or "").replace("assets/", "", 1) or None).encode()
+                (out / name).write_bytes(data)
+        return depth + files[u] if files[u] else None
+
+    has_assets = bool(store._rows("SELECT 1 FROM captures WHERE source='asset' AND host=? LIMIT 1", (snap["host"],))) \
+        or bool(store._rows("SELECT 1 FROM captures WHERE source='asset' LIMIT 1"))
+    for p in snap["pages"]:
+        if not p["sha"] or "html" not in (p["content_type"] or ""):
+            continue
+        banner = f"Saved copy · {p['url']} · captured {p['fetched_at']} · HTTP {p['status']} · geokit"
+        (out / names[p["key"]]).write_text(
+            safe_html(store.body(p["sha"], p["content_type"]), p["url"], link_for, banner, live_assets,
+                      asset_for=None if live_assets or not has_assets else asset_file), "utf-8")
+    shots = {}
+    if screenshots:
+        shots = render_screens(store, snap, out, limit=max_screens)
+    rows = "".join(
+        f"<tr><td>{htmllib.escape(str(p['status'] or 'failed'))}</td>"
+        f"<td>{'<a href=' + json.dumps(names[p['key']]) + '>' if p['sha'] and 'html' in (p['content_type'] or '') else ''}"
+        f"{htmllib.escape(p['title'] or p['key'])}{'</a>' if p['sha'] and 'html' in (p['content_type'] or '') else ''}"
+        f"<div class=u>{htmllib.escape(p['url'])}</div></td><td>{p['words']}</td>"
+        f"<td>{htmllib.escape(p['fetched_at'])}</td>"
+        f"<td>{'<img loading=lazy src=' + json.dumps(shots[p['key']]) + '>' if p['key'] in shots else ''}</td></tr>"
+        for p in snap["pages"])
+    s = snap["summary"]
+    (out / "index.html").write_text(
+        "<!doctype html><meta charset=utf-8><title>Snapshot of " + htmllib.escape(snap["host"]) + "</title>"
+        "<style>body{font:14px/1.45 system-ui,sans-serif;margin:32px;color:#111}table{border-collapse:collapse;width:100%}"
+        "td,th{border-bottom:1px solid #e5e5e5;padding:8px;text-align:left;vertical-align:top}.u{color:#666;font-size:12px}"
+        "img{width:240px;border:1px solid #ddd}</style>"
+        f"<h1>{htmllib.escape(snap['host'])}</h1><p>As geokit saw it at {htmllib.escape(snap['at'])}: "
+        f"{s['pages']} pages ({s['errors']} errors), captured {htmllib.escape(str(s['first']))} to "
+        f"{htmllib.escape(str(s['last']))}. Scripts are removed; links between saved pages stay in this copy.</p>"
+        "<table><tr><th>Status</th><th>Page</th><th>Words</th><th>Captured</th><th>Screenshot</th></tr>"
+        + rows + "</table>", "utf-8")
+    manifest = {**snap, "files": names, "screenshots": shots}
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
+    return {"dir": str(out), "pages": s["pages"], "screenshots": len(shots), "at": snap["at"],
+            "assets": sum(1 for v in files.values() if v)}
+
+
+def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: int = 1280,
+                   height: int = 800) -> dict:
+    """PNG of each saved page, rendered from the database with the network blocked: styles, images and
+    fonts come from the saved copies (when capture saved them) as they were at the snapshot time."""
+    from playwright.sync_api import sync_playwright
+    from .render import browser_kw
+    (out / "screens").mkdir(parents=True, exist_ok=True)
+    shots = {}
+    html_pages = [p for p in snap["pages"] if p["sha"] and "html" in (p["content_type"] or "")][:limit]
+    if not html_pages:
+        return shots
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(**browser_kw())
+        ctx = b.new_context(viewport={"width": width, "height": height}, java_script_enabled=False)
+        at = snap.get("at")
+
+        def from_db(route):
+            a = store.asset(route.request.url, at)
+            if a:
+                route.fulfill(status=200, body=a["data"], headers={"content-type": a["content_type"] or ""})
+            else:
+                route.abort()
+        ctx.route("**/*", from_db)
+        page = ctx.new_page()
+        for i, p in enumerate(html_pages):
+            name = f"screens/{i:04d}.png"
+            try:
+                # the page is served at its own address (from the database) so relative links resolve
+                body = safe_html(store.body(p["sha"], p["content_type"]), p["url"], live_assets=True)
+                def serve(route, _b=body.encode("utf-8")):
+                    route.fulfill(status=200, body=_b, headers={"content-type": "text/html; charset=utf-8"})
+                page.route(p["url"], lambda route: serve(route))
+                page.goto(p["url"], wait_until="load", timeout=20000)
+                page.unroute(p["url"])
+                page.screenshot(path=str(out / name), full_page=False)
+                shots[p["key"]] = name
+            except Exception:  # noqa: BLE001 - one bad page shouldn't stop the rest
+                continue
+        b.close()
+    return shots
+
+
+# ---- turning capture on --------------------------------------------------------------------------
+_active: Store | None = None
+_active_lock = threading.Lock()
+
+
+_tls = threading.local()
+
+
+def _session():
+    import requests
+    s = getattr(_tls, "s", None)
+    if s is None:
+        s = _tls.s = requests.Session()
+    return s
+
+
+def start(path: str | Path, assets: bool | None = None) -> Store:
+    """Save every fetch from now on (all threads) to the database at `path`; with assets, each page's
+    stylesheets, images and fonts too (GEOKIT_CAPTURE_ASSETS=1)."""
+    global _active
+    if assets is None:
+        assets = os.environ.get("GEOKIT_CAPTURE_ASSETS", "") not in ("", "0")
+    with _active_lock:
+        if _active and _active.path == str(path):
+            _active.assets = assets
+            return _active
+        _active = Store(path, assets=assets)
+        return _active
+
+
+def active() -> Store | None:
+    if _active is None and os.environ.get("GEOKIT_CAPTURE_DB"):
+        start(os.environ["GEOKIT_CAPTURE_DB"])
+    return _active
+
+
+def stop():
+    global _active
+    with _active_lock:
+        if _active:
+            _active.close()
+        _active = None

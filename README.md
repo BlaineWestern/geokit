@@ -113,6 +113,23 @@ Set `topics:` in a brand config (what you sell, in customers' words) to steer th
 
 Every issue now carries `effort` (low, medium, high) and `impact`; Fix first is ranked by impact for the effort (the AI Readiness Audit's ranked fixes). Add `agent_tasks:` to a brand config to run agent tests from the dashboard.
 
+## Captures and snapshots
+
+Every page geokit fetches can be saved to a local SQLite database: the raw response (bytes, so the charset is never guessed), status, headers (cookies removed), time and user agent. Failures, 403s and bot-challenge pages are saved too. Optionally each page's stylesheets, images and fonts are saved as well, so a snapshot looks as the site did rather than wearing today's CSS.
+
+- Dashboard: on by default (`<data dir>/captures.db`). The Snapshots page picks a site and a moment, lists the pages as they were, compares two moments (pages added, removed, changed, with the sentences that changed), opens saved copies (scripts removed, sandboxed) and screenshots rendered from the database with the network off, and downloads a zip.
+- CLI: `geokit --capture caps.db [--capture-assets] audit https://example.org/`, then:
+
+```
+geokit snapshot --db caps.db sites
+geokit snapshot --db caps.db visits example.org
+geokit snapshot --db caps.db show example.org --at 2026-12-19
+geokit snapshot --db caps.db diff example.org --before 2026-12-19
+geokit snapshot --db caps.db export example.org -o snap/ --screenshots
+```
+
+A snapshot is the latest saved copy of each page at or before the time asked for, as a browser saw it; AI crawler probes and the JavaScript-rendered DOM are kept apart. Turn capture off with `GEOKIT_NO_CAPTURE=1` or in the dashboard.
+
 ## Keys
 
 - Claude: `ant auth login` (or set `ANTHROPIC_API_KEY`). The default model is `claude-opus-5-5`; set `GEOKIT_CLAUDE_MODEL` or `engines.claude.model` to change it. If Claude declines a request on safety grounds, the API retries it on a fallback model automatically.

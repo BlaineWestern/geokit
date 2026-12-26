@@ -71,17 +71,33 @@ class Http:
         try:
             r = self.session.get(url, headers=headers, timeout=self.timeout, allow_redirects=allow_redirects)
         except requests.RequestException as e:
+            _capture(Fetched(url=url, final_url=url, status=None, error=f"{type(e).__name__}: {e}"),
+                     user_agent or self.user_agent)
             return Fetched(url=url, final_url=url, status=None, error=f"{type(e).__name__}: {e}")
         elapsed = int((time.monotonic() - start) * 1000)
         text = r.text if _is_text(r.headers.get("content-type", "")) else ""
-        return Fetched(
+        f = Fetched(
             url=url, final_url=r.url, status=r.status_code,
             headers={k.lower(): v for k, v in r.headers.items()}, text=text, elapsed_ms=elapsed,
             redirects=[(h.status_code, h.url) for h in r.history],
         )
+        _capture(f, user_agent or self.user_agent, raw=r.content)
+        return f
 
     def browser_get(self, url: str) -> Fetched:
         return self.get(url, user_agent=BROWSER_UA)
+
+
+def _capture(f: Fetched, user_agent: str, raw: bytes | None = None):
+    """Save the fetch to the capture database, if capture is on. Never breaks a scan."""
+    from . import captures
+    store = captures.active()
+    if store is None:
+        return
+    try:
+        store.record(f, user_agent, raw=raw)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _is_text(content_type: str) -> bool:

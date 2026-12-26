@@ -1,0 +1,130 @@
+"""Captures database and snapshots built from it."""
+import http.server
+import json
+import threading
+import time
+
+import pytest
+
+from geokit import captures
+from geokit.http import Http
+
+TYPES = {".css": "text/css", ".svg": "image/svg+xml", ".txt": "text/plain"}
+
+
+def _site(pages):
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            path = self.path.split("?")[0].rstrip("/") or "/"
+            body, status = pages.get(path, ("nope", 404)) if isinstance(pages.get(path), tuple) else \
+                (pages.get(path, "nope"), 200 if path in pages else 404)
+            b = body.encode("latin-1") if path == "/latin" else body.encode()
+            self.send_response(status)
+            ext = "." + path.rsplit(".", 1)[-1] if "." in path else ""
+            ct = TYPES.get(ext, "text/html; charset=iso-8859-1" if path == "/latin" else "text/html")
+            self.send_header("Content-Type", ct)
+            self.send_header("Set-Cookie", "session=secret")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+@pytest.fixture
+def store(tmp_path):
+    st = captures.start(tmp_path / "c.db", assets=True)
+    yield st
+    captures.stop()
+
+
+def test_capture_snapshot_diff_export(store, tmp_path):
+    pages = {
+        "/": '<html><head><title>Home</title><link rel="stylesheet" href="/s.css"></head><body>'
+             '<h1>Hello</h1><p>We build websites.</p><img src="/logo.svg"><a href="/about">About</a>'
+             '<script>alert(1)</script><a href="#" onclick="steal()">x</a></body></html>',
+        "/about": "<html><head><title>About</title></head><body><p>Founded in 2020.</p></body></html>",
+        "/s.css": "body{background:url(/bg.svg)} h1{color:rgb(200,0,0)}",
+        "/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+        "/bg.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+        "/latin": "<html><head><title>Caf\u00e9</title></head><body>Caf\u00e9 cr\u00e8me</body></html>",
+    }
+    srv, url = _site(pages)
+    h = Http()
+    for p in ("/", "/about", "/latin"):
+        h.get(url + p)
+    h.get(url + "/", user_agent="GPTBot/1.0")          # a bot probe doesn't replace the browser's copy
+    first = store.snapshot("127.0.0.1")
+    keys = {p["key"].split("/", 1)[-1] for p in first["pages"]}
+    assert keys == {"", "about", "latin"}, keys
+    lat = next(p for p in first["pages"] if p["key"].endswith("/latin"))
+    assert lat["title"] == "Café"                     # charset from the header, not guessed
+    cap = store.capture(first["pages"][0]["id"])
+    assert "set-cookie" not in cap["headers"]
+    assert store.asset(url + "/s.css") and store.asset(url + "/bg.svg") and store.asset(url + "/logo.svg")
+    t1 = first["at"]
+
+    time.sleep(1.1)
+    pages["/about"] = "<html><head><title>About us</title></head><body><p>Founded in 2019. Now 5 people.</p></body></html>"
+    pages["/new"] = "<html><head><title>New</title></head><body>New page</body></html>"
+    pages.pop("/latin")
+    for p in ("/", "/about", "/new"):
+        h.get(url + p)
+    d = store.diff("127.0.0.1", t1)
+    assert [p["url"] for p in d["added"]] == [url + "/new"]
+    assert not d["removed"]                            # /latin wasn't fetched again: it stays as last seen
+    ch = {c["url"]: c for c in d["changed"]}
+    assert url + "/about" in ch and "title changed" in ch[url + "/about"]["why"]
+    assert any(x["op"] == "added" and "5 people" in x["text"] for x in ch[url + "/about"]["diff"])
+    assert url + "/" not in ch                         # same body: unchanged
+
+    out = tmp_path / "snap"
+    r = captures.export(store, "127.0.0.1", out, t1)
+    home = (out / "pages" / "0000.html").read_text()
+    assert "alert(1)" not in home and "onclick" not in home
+    assert 'href="../pages/0001.html"' in home         # link to the saved About page
+    assert "../assets/" in home and r["assets"] >= 2
+    css = next((out / "assets").glob("*.css")).read_text()
+    assert "url(\"" in css and ".svg" in css and "http" not in css
+    m = json.loads((out / "manifest.json").read_text())
+    assert m["summary"]["pages"] == 3
+    srv.shutdown()
+
+
+def test_capture_never_breaks_a_scan(tmp_path, monkeypatch):
+    st = captures.start(tmp_path / "c.db")
+    monkeypatch.setattr(st, "_record", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk full")))
+    srv, url = _site({"/": "<html><title>x</title></html>"})
+    assert Http().get(url + "/").status == 200
+    captures.stop()
+    srv.shutdown()
+
+
+def test_snapshot_api_and_sandboxed_view(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from geokit.server import create_app
+    c = TestClient(create_app(tmp_path, scheduler_thread=False))
+    srv, url = _site({"/": '<html><head><title>Home</title></head><body><a href="/about">About</a>'
+                           '<script>fetch("/api/configs")</script></body></html>',
+                      "/about": "<html><head><title>About</title></head><body>Hi</body></html>"})
+    Http().get(url + "/")
+    Http().get(url + "/about")
+    sites = c.get("/api/captures").json()["sites"]
+    assert sites[0]["host"] == "127.0.0.1" and sites[0]["visits"] == 1
+    snap = c.get("/api/captures/127.0.0.1/snapshot").json()
+    assert "pages" in snap, snap
+    home = next(p for p in snap["pages"] if p["title"] == "Home")
+    v = c.get(f"/api/captures/page/{home['id']}/view")
+    assert "sandbox" in v.headers["content-security-policy"] and "fetch(" not in v.text
+    assert "/api/captures/127.0.0.1/open?url=" in v.text
+    o = c.get(f"/api/captures/127.0.0.1/open?url={url}/about", follow_redirects=False)
+    assert o.status_code == 303 and "/view" in o.headers["location"]
+    e = c.post("/api/captures/127.0.0.1/export", json={}).json()
+    assert e["pages"] == 2 and c.get(e["zip"]).status_code == 200
+    captures.stop()
+    srv.shutdown()

@@ -100,6 +100,16 @@ export const api = {
     return req<any>(`/api/evidence?${q}`); // eslint-disable-line @typescript-eslint/no-explicit-any
   },
   parsedConfig: (name: string) => req<any>(`/api/configs/${encodeURIComponent(name)}/parsed`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  captures: () => req<any>(`/api/captures`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  captureSettings: (patch: { enabled?: boolean; assets?: boolean }) =>
+    req<any>(`/api/captures/settings`, { method: "PUT", body: JSON.stringify(patch) }), // eslint-disable-line @typescript-eslint/no-explicit-any
+  visits: (host: string) => req<any[]>(`/api/captures/${encodeURIComponent(host)}/visits`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  snapshot: (host: string, at?: string | null) =>
+    req<any>(`/api/captures/${encodeURIComponent(host)}/snapshot${at ? `?at=${encodeURIComponent(at)}` : ""}`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  snapshotDiff: (host: string, before: string, after?: string | null) =>
+    req<any>(`/api/captures/${encodeURIComponent(host)}/diff?before=${encodeURIComponent(before)}${after ? `&after=${encodeURIComponent(after)}` : ""}`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  exportSnapshot: (host: string, body: { at?: string | null; screenshots?: boolean }) =>
+    req<any>(`/api/captures/${encodeURIComponent(host)}/export`, { method: "POST", body: JSON.stringify(body) }), // eslint-disable-line @typescript-eslint/no-explicit-any
   setTopics: (name: string, topics: string[]) =>
     req<{ topics: string[] }>(`/api/configs/${encodeURIComponent(name)}/topics`, { method: "POST", body: JSON.stringify({ topics }) }),
   editPrompts: (name: string, body: { add?: { text: string; tags?: string[] }[]; remove?: string[] }) =>

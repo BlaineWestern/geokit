@@ -62,10 +62,20 @@ def rendered_html(url: str, wait_ms: int = 2000) -> str:
     with sync_playwright() as pw:
         b = pw.chromium.launch(**browser_kw())
         pg = b.new_page()
-        pg.goto(url, wait_until="networkidle", timeout=60000)
+        resp = pg.goto(url, wait_until="networkidle", timeout=60000)
         pg.wait_for_timeout(wait_ms)
         html = pg.content()
+        final = pg.url
         b.close()
+    from . import captures
+    store = captures.active()
+    if store:                       # the DOM after JavaScript, kept apart from the raw HTML (source "rendered")
+        try:
+            store.add(url=url, final_url=final, status=resp.status if resp else None,
+                      headers={"content-type": "text/html; charset=utf-8"}, body=html.encode("utf-8"),
+                      user_agent="geokit render (headless Chromium)", source="rendered")
+        except Exception:  # noqa: BLE001
+            pass
     return html
 
 
