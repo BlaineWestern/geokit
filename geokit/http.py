@@ -81,21 +81,21 @@ class Http:
             headers={k.lower(): v for k, v in r.headers.items()}, text=text, elapsed_ms=elapsed,
             redirects=[(h.status_code, h.url) for h in r.history],
         )
-        _capture(f, user_agent or self.user_agent, raw=r.content)
+        _capture(f, user_agent or self.user_agent, raw=r.content, delay=self.delay)
         return f
 
     def browser_get(self, url: str) -> Fetched:
         return self.get(url, user_agent=BROWSER_UA)
 
 
-def _capture(f: Fetched, user_agent: str, raw: bytes | None = None):
+def _capture(f: Fetched, user_agent: str, raw: bytes | None = None, delay: float = 0.0):
     """Save the fetch to the capture database, if capture is on. Never breaks a scan."""
     from . import captures
     store = captures.active()
     if store is None:
         return
     try:
-        store.record(f, user_agent, raw=raw)
+        store.record(f, user_agent, raw=raw, delay=delay)
     except Exception:  # noqa: BLE001
         pass
 

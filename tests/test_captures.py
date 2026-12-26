@@ -128,3 +128,32 @@ def test_snapshot_api_and_sandboxed_view(tmp_path, monkeypatch):
     assert e["pages"] == 2 and c.get(e["zip"]).status_code == 200
     captures.stop()
     srv.shutdown()
+
+
+def test_live_check_fixes(store, tmp_path):
+    pages = {
+        "/": '<html><head><title>Home</title><link rel="stylesheet" href="/s.css"><link rel="stylesheet" href="/empty.css">'
+             '<link rel="preload" as="image" href="https://cdn.example.org/hero.jpg" imagesrcset="https://cdn.example.org/a.jpg 1x">'
+             '</head><body><div data-aos="fade-up"><p>Hidden until scrolled</p></div>'
+             '<img src="data:image/gif;base64,R0lGOD" data-src="/real.svg" class="lazy">'
+             '<iframe src="https://www.youtube.com/embed/xyz"></iframe></body></html>',
+        "/s.css": "[data-aos]{opacity:0}",
+        "/empty.css": "",
+        "/real.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>',
+    }
+    srv, url = _site(pages)
+    Http().get(url + "/")
+    Http().get("https://index.commoncrawl.org/collinfo.json")      # a data source, not a scanned site
+    assert [h["host"] for h in store.hosts()] == ["127.0.0.1"]
+    assert store.asset(url + "/real.svg")                          # lazy image saved
+    visit_end = store.visits("127.0.0.1")[0]["end"]
+    r = captures.export(store, "127.0.0.1", tmp_path / "x", at=visit_end)   # empty CSS file: no crash
+    home = (tmp_path / "x" / "pages" / "0000.html").read_text()
+    assert "youtube" not in home and "cdn.example.org" not in home   # nothing left that reaches the internet
+    assert "../assets/" in home and "opacity:1!important" in home   # styles at the visit time; reveal CSS
+    assert r["assets"] >= 2
+    other = captures.Store(store.path)                              # a second scan on the same database
+    other.add(url=url + "/x", final_url=url + "/x", status=200, body="<html></html>",
+              headers={"content-type": "text/html"})
+    other.close()
+    srv.shutdown()

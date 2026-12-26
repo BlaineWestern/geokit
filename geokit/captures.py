@@ -26,7 +26,10 @@ import zlib
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
-VISIT_GAP = dt.timedelta(minutes=30)
+VISIT_GAP = dt.timedelta(minutes=10)
+# data sources geokit queries along the way, not sites it scans
+NOT_SITES = {"index.commoncrawl.org", "commoncrawl.org", "query.wikidata.org", "wikidata.org",
+             "suggestqueries.google.com", "archive.org", "web.archive.org", "pagespeedonline.googleapis.com"}
 BOT_WORDS = re.compile(r"bot|crawler|spider|-user\b|gptbot|claudebot|perplexity|bytespider|ccbot", re.I)
 
 SCHEMA = """
@@ -83,11 +86,18 @@ class Store:
         self.assets = assets                 # also save each page's CSS, images and fonts
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._db = sqlite3.connect(self.path, check_same_thread=False)
+        self._db = sqlite3.connect(self.path, check_same_thread=False, timeout=60)
         self._db.row_factory = sqlite3.Row
         with self._lock:
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.executescript(SCHEMA)
+            self._db.execute("PRAGMA busy_timeout=60000")    # two scans can share one database
+            for _ in range(20):
+                try:
+                    self._db.execute("PRAGMA journal_mode=WAL")
+                    self._db.executescript(SCHEMA)
+                    break
+                except sqlite3.OperationalError:
+                    import time as _t
+                    _t.sleep(0.5)
 
     def close(self):
         with self._lock:
@@ -117,10 +127,13 @@ class Store:
             self._db.commit()
             return cur.lastrowid
 
-    def record(self, fetched, user_agent: str, source: str | None = None, raw: bytes | None = None):
+    def record(self, fetched, user_agent: str, source: str | None = None, raw: bytes | None = None,
+               delay: float = 0.0):
+        if host_of(fetched.final_url or fetched.url) in NOT_SITES:
+            return
         self._record(fetched, user_agent, source, raw)
         if self.assets and fetched.ok and fetched.is_html and fetched.text and not BOT_WORDS.search(user_agent or ""):
-            save_assets(self, fetched.final_url, fetched.text, _session(), user_agent)
+            save_assets(self, fetched.final_url, fetched.text, _session(), user_agent, delay=delay)
 
     def _record(self, fetched, user_agent: str, source: str | None = None, raw: bytes | None = None):
         """Save an http.Fetched. `raw` is the response as sent (kept as bytes: decoding guesses the charset)."""
@@ -155,8 +168,12 @@ class Store:
 
     def asset(self, url: str, at: str | None = None) -> dict | None:
         """The latest saved copy of a stylesheet, image or font at or before `at`."""
-        rows = self._rows("SELECT * FROM captures WHERE source='asset' AND (url=? OR final_url=?) AND fetched_at<=?"
-                          " AND status BETWEEN 200 AND 299 ORDER BY fetched_at DESC LIMIT 1", (url, url, norm_time(at)))
+        base = ("SELECT * FROM captures WHERE source='asset' AND (url=? OR final_url=?) AND body_sha IS NOT NULL"
+                " AND status BETWEEN 200 AND 299 ")
+        # assets are fetched just after their page, so allow the rest of that visit; else the nearest copy
+        grace = (_parse_time(norm_time(at)) + VISIT_GAP).isoformat(timespec="seconds")
+        rows = self._rows(base + "AND fetched_at<=? ORDER BY fetched_at DESC LIMIT 1", (url, url, grace)) or \
+            self._rows(base + "ORDER BY fetched_at ASC LIMIT 1", (url, url))
         if not rows:
             return None
         r = _decode(rows[0])
@@ -318,6 +335,7 @@ def _text_diff(a: str, b: str, limit: int = 40) -> list[dict]:
 # ---- styles, images and fonts --------------------------------------------------------------------
 LINK_CSS = re.compile(r"<link\b[^>]*>", re.I)
 IMG_SRC = re.compile(r"<(?:img|source)\b[^>]*?\s(?:src|srcset)\s*=\s*[\"']([^\"']+)[\"']", re.I)
+LAZY_SRC = re.compile(r"\sdata-(?:lazy-)?(?:src|srcset|original|bg)\s*=\s*[\"']([^\"']+)[\"']", re.I)
 CSS_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", re.I)
 CSS_IMPORT = re.compile(r"@import\s+(?:url\()?['\"]?([^'\")\s;]+)", re.I)
 ASSET_TYPES = ("text/css", "image/", "font/", "application/font", "application/x-font", "application/vnd.ms-fontobject")
@@ -330,6 +348,10 @@ def asset_urls(html: str, base: str) -> list[str]:
             m = re.search(r"href\s*=\s*[\"']([^\"']+)", tag, re.I)
             if m:
                 out.append(urljoin(base, htmllib.unescape(m.group(1))))
+    for v in LAZY_SRC.findall(html or ""):
+        first = htmllib.unescape(v).split(",")[0].strip().split(" ")[0]
+        if first and not first.startswith("data:"):
+            out.append(urljoin(base, first))
     for v in IMG_SRC.findall(html or ""):
         first = htmllib.unescape(v).split(",")[0].strip().split(" ")[0]
         if first and not first.startswith("data:"):
@@ -342,7 +364,7 @@ def asset_urls(html: str, base: str) -> list[str]:
 
 
 def save_assets(store: "Store", page_url: str, html: str, session, user_agent: str, limit: int = 80,
-                timeout: float = 15.0) -> int:
+                timeout: float = 15.0, delay: float = 0.0) -> int:
     """Fetch and save a page's stylesheets, images and fonts (and what its CSS pulls in, one level), so a
     snapshot can be shown as it looked. Each asset is fetched at most once every 12 hours."""
     queue, seen, n = asset_urls(html, page_url), set(), 0
@@ -353,6 +375,8 @@ def save_assets(store: "Store", page_url: str, html: str, session, user_agent: s
         seen.add(u)
         if store.has_asset(u):
             continue
+        import time as _t
+        _t.sleep(max(delay, 0.1))           # polite: the scan's --delay applies, and never more than 10 a second
         try:
             r = session.get(u, headers={"User-Agent": user_agent}, timeout=timeout, stream=True)
             raw = r.raw.read(MAX_BODY + 1, decode_content=True)
@@ -387,6 +411,31 @@ ON_ATTR = re.compile(r"\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
 HREF = re.compile(r"(\s(?:href|src)\s*=\s*)([\"'])(.*?)\2", re.I | re.S)
 
 
+# Content that fades in on scroll starts hidden and waits for JavaScript, which saved copies don't run.
+REVEAL_CSS = ("<style>[data-aos],.aos-init,.wow,.reveal,.fade-in,.fadeIn,.animate__animated,[data-animate],"
+              "[data-scroll],[data-sal],[class*=\"fade-\"],[class*=\"reveal\"],[class*=\"animate-\"],[class*=\"in-view\"]"
+              "{opacity:1!important;visibility:visible!important;transform:none!important;clip-path:none!important}"
+              "*{animation:none!important;transition:none!important}</style>")
+
+
+def unlazy(html: str) -> str:
+    """Lazy-loaded images keep their real address in data-src (or similar) and a placeholder in src:
+    put the real one in src, since nothing will run to swap them."""
+    def fix(m):
+        tag = m.group(0)
+        lz = re.search(r"\sdata-(?:lazy-)?(?:src|original)\s*=\s*([\"'])(.*?)\1", tag, re.I | re.S)
+        if not lz:
+            ss = re.search(r"\sdata-(?:lazy-)?srcset\s*=\s*([\"'])(.*?)\1", tag, re.I | re.S)
+            if not ss:
+                return tag
+            val = ss.group(2).split(",")[0].strip().split(" ")[0]
+        else:
+            val = lz.group(2)
+        tag = re.sub(r"\ssrc\s*=\s*([\"']).*?\1", "", tag, count=1, flags=re.I | re.S)
+        return tag[:-1].rstrip("/") + f' src="{val}">' if tag.endswith(">") else tag
+    return re.sub(r"<(?:img|source|iframe)\b[^>]*>", fix, html, flags=re.I | re.S)
+
+
 OFFLINE_CSP = ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
                'style-src \'unsafe-inline\'; img-src data:; form-action \'none\'">')
 
@@ -397,8 +446,9 @@ def safe_html(html: str, url: str, link_for=None, banner: str | None = None, liv
     captured page rewritten by `link_for(abs_url)`, others made absolute (they open the live site).
     Stylesheets and images were not captured, so by default they are blocked (a page from last month
     shouldn't wear today's CSS); live_assets loads them from the live site, and the banner says so."""
+    html = unlazy(html or "")
     assets = set(asset_urls(html, url))
-    h = SCRIPT.sub("", html or "")
+    h = SCRIPT.sub("", html)
     h = ON_ATTR.sub("", h)
     h = re.sub(r"<base\b[^>]*>", "", h, flags=re.I)
     h = re.sub(r"<meta[^>]+http-equiv\s*=\s*[\"']?refresh[^>]*>", "", h, flags=re.I)
@@ -418,7 +468,14 @@ def safe_html(html: str, url: str, link_for=None, banner: str | None = None, liv
         local = link_for(absu) if link_for else None
         return f"{m.group(1)}{m.group(2)}{htmllib.escape(local or absu, quote=True)}{m.group(2)}"
     h = HREF.sub(fix, h)
-    h = re.sub(r"\ssrcset\s*=\s*([\"']).*?\1", "", h, flags=re.I | re.S)   # src (rewritten above) is enough
+    h = re.sub(r"\s(?:srcset|imagesrcset|imagesizes)\s*=\s*([\"']).*?\1", "", h, flags=re.I | re.S)  # src is enough
+    if asset_for and not live_assets:
+        # anything still pointing at the internet (embeds, preloads, posters) is cut, so the copy stays offline
+        h = re.sub(r"\s(src|poster|data)\s*=\s*([\"'])(?:https?:)?//.*?\2", r" \1=\2\2", h, flags=re.I | re.S)
+        h = re.sub(r"<link\b(?![^>]*rel\s*=\s*[\"']?(?:canonical|alternate))[^>]*href\s*=\s*[\"'](?:https?:)?//[^>]*>",
+                   "", h, flags=re.I)
+    h = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + REVEAL_CSS, h, count=1, flags=re.I) \
+        if re.search(r"<head\b", h, re.I) else REVEAL_CSS + h
     if asset_for and not live_assets:
         h = re.sub(r"(<style\b[^>]*>)(.*?)(</style>)", lambda m: m.group(1) + rewrite_css(m.group(2), url, asset_for)
                    + m.group(3), h, flags=re.I | re.S)
@@ -506,8 +563,17 @@ def export(store: Store, host: str, out_dir: str | Path, at: str | None = None, 
             "assets": sum(1 for v in files.values() if v)}
 
 
+REVEAL_JS = """() => { for (const el of document.querySelectorAll('body *')) {
+  const cs = getComputedStyle(el);
+  if (cs.position === 'fixed' || cs.display === 'none') continue;
+  if (parseFloat(cs.opacity) < 0.05 && (el.innerText || '').trim().length > 20) {
+    el.style.setProperty('opacity', '1', 'important'); el.style.setProperty('transform', 'none', 'important');
+  }
+} }"""
+
+
 def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: int = 1280,
-                   height: int = 800) -> dict:
+                   height: int = 800, max_height: int = 8000) -> dict:
     """PNG of each saved page, rendered from the database with the network blocked: styles, images and
     fonts come from the saved copies (when capture saved them) as they were at the snapshot time."""
     from playwright.sync_api import sync_playwright
@@ -519,7 +585,8 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
         return shots
     with sync_playwright() as pw:
         b = pw.chromium.launch(**browser_kw())
-        ctx = b.new_context(viewport={"width": width, "height": height}, java_script_enabled=False)
+        # the page's own scripts are stripped; JS stays on only to un-hide text that waits for scroll events
+        ctx = b.new_context(viewport={"width": width, "height": height})
         at = snap.get("at")
 
         def from_db(route):
@@ -540,7 +607,10 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                 page.route(p["url"], lambda route: serve(route))
                 page.goto(p["url"], wait_until="load", timeout=20000)
                 page.unroute(p["url"])
-                page.screenshot(path=str(out / name), full_page=False)
+                page.evaluate(REVEAL_JS)
+                full = page.evaluate("Math.min(document.documentElement.scrollHeight, %d)" % max_height)
+                page.screenshot(path=str(out / name), full_page=True,
+                                clip={"x": 0, "y": 0, "width": width, "height": max(height, full)})
                 shots[p["key"]] = name
             except Exception:  # noqa: BLE001 - one bad page shouldn't stop the rest
                 continue

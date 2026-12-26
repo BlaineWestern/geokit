@@ -705,7 +705,7 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
         return h
 
     VIEW_CSP = ("sandbox; default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                "font-src 'self'; form-action 'none'; frame-ancestors 'self'")
+                "font-src 'self' data:; form-action 'none'; frame-ancestors 'self'")
 
     @app.get("/api/captures")
     def capture_sites():
@@ -743,7 +743,9 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
         if "css" in ct:
             q = (lambda u: "/api/captures/asset?" + urllib.parse.urlencode({"url": u, **({"at": at} if at else {})}))
             data_ = capmod.rewrite_css(capmod.decode(data_, ct), a["final_url"], q).encode()
+        # fonts are fetched with CORS, and the sandboxed saved page has no origin of its own
         return Response(data_, media_type=ct, headers={"X-Content-Type-Options": "nosniff",
+                                                       "Access-Control-Allow-Origin": "*",
                                                        "Content-Security-Policy": "default-src 'none'; sandbox"})
 
     @app.get("/api/captures/{host}/visits")
@@ -833,8 +835,9 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             return "/api/captures/asset?" + urllib.parse.urlencode({"url": u, "at": at or c["fetched_at"]})
         html = capmod.safe_html(c["body"], c["final_url"], link_for, banner, live_assets,
                                 asset_for=asset_for if saved and not live_assets else None)
-        csp = VIEW_CSP if not live_assets else VIEW_CSP.replace("style-src 'unsafe-inline'; img-src data:",
-                                                                "style-src 'unsafe-inline' https: http:; img-src data: https: http:; font-src https: http:")
+        csp = VIEW_CSP if not live_assets else (
+            "sandbox; default-src 'none'; style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: https: http:; "
+            "font-src 'self' https: http: data:; form-action 'none'; frame-ancestors 'self'")
         return Response(html, media_type="text/html; charset=utf-8",
                         headers={"Content-Security-Policy": csp, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer"})
@@ -848,12 +851,13 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             if not c or "html" not in (c["content_type"] or ""):
                 raise HTTPException(404, "No saved HTML for this capture")
             out = data / "screens"
-            png = out / f"{c['body_sha']}.png"
+            png = out / f"{c['body_sha'][:24]}-{re.sub(r'[^0-9]', '', c['fetched_at'])[:14]}.png"
             if not png.exists():
                 from .render import browser_available
                 if not browser_available():
                     raise HTTPException(501, "Screenshots need Chrome or Playwright's Chromium")
-                snap = {"pages": [{"key": "p", "sha": c["body_sha"], "content_type": c["content_type"], "url": c["final_url"]}]}
+                snap = {"at": c["fetched_at"],      # styles and images as they were when the page was saved
+                        "pages": [{"key": "p", "sha": c["body_sha"], "content_type": c["content_type"], "url": c["final_url"]}]}
                 tmp = out / f"tmp-{uuid.uuid4().hex}"
                 shots = capmod.render_screens(st, snap, tmp, limit=1)
                 if not shots:
