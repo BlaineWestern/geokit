@@ -429,15 +429,23 @@ HREF = re.compile(r"(\s(?:href|src)\s*=\s*)([\"'])(.*?)\2", re.I | re.S)
 REVEAL_CSS = ("<style>[data-aos],.aos-init,.wow,.reveal,.fade-in,.fadeIn,.animate__animated,[data-animate],"
               "[data-scroll],[data-sal],[class*=\"fade-\"],[class*=\"reveal\"],[class*=\"animate-\"],[class*=\"in-view\"]"
               "{opacity:1!important;visibility:visible!important;transform:none!important;clip-path:none!important}"
-              # carousels (Splide, Swiper, Slick, Glide, Flickity, Owl) stay hidden until their script starts:
-              # show the slides as a wrapped row, images at a sensible size
+              # carousels (Splide, Swiper, Slick, Glide, Flickity, Owl...) stay hidden until their script starts:
+              # show them as a visitor first sees them, one row with whatever runs past the edge cut off
               ".splide,.swiper,.swiper-container,.slick-slider,.glide,.flickity-enabled,.owl-carousel,[class*=\"carousel\"],"
-              "[class*=\"slider\"]{visibility:visible!important;opacity:1!important}"
-              ".splide__list,.swiper-wrapper,.slick-track,.glide__slides,.owl-stage{display:flex!important;flex-wrap:wrap!important;"
-              "transform:none!important;width:auto!important;height:auto!important}"
+              "[class*=\"slider\"]{visibility:visible!important;opacity:1!important;overflow:hidden!important}"
+              ".splide__track,.slick-list,.glide__track,.owl-stage-outer{overflow:hidden!important}"
+              ".splide__list,.swiper-wrapper,.slick-track,.glide__slides,.owl-stage{display:flex!important;flex-wrap:nowrap!important;"
+              "transform:none!important;width:auto!important}"
               ".splide__slide,.swiper-slide,.slick-slide,.glide__slide,.owl-item{visibility:visible!important;opacity:1!important;"
-              "width:auto!important;max-width:100%}"
-              ".splide img,.swiper img,.slick-slider img,.glide img,.owl-carousel img{max-width:100%;height:auto;max-height:240px}"
+              "flex:0 0 auto!important;width:33.333%!important;max-width:33.333%!important}"
+              ".splide__slide img,.swiper-slide img,.slick-slide img,.glide__slide img,.owl-item img{width:100%;height:auto}"
+              # logo rows: small and even
+              "[class*=\"logo\"] .splide__slide,[class*=\"client\"] .splide__slide,[class*=\"partner\"] .splide__slide,"
+              "[class*=\"logo\"] .swiper-slide,[class*=\"client\"] .swiper-slide,[class*=\"partner\"] .swiper-slide,"
+              "[class*=\"logo\"] .slick-slide,[class*=\"client\"] .slick-slide,[class*=\"partner\"] .slick-slide"
+              "{width:16.666%!important;max-width:16.666%!important}"
+              "[class*=\"logo\"] img,[class*=\"client\"] img,[class*=\"partner\"] img,[class*=\"award\"] img,[class*=\"badge\"] img"
+              "{max-height:80px!important;width:auto!important;max-width:100%!important;object-fit:contain}"
               "*{animation:none!important;transition:none!important}</style>")
 
 
@@ -563,16 +571,20 @@ def export(store: Store, host: str, out_dir: str | Path, at: str | None = None, 
         (out / names[p["key"]]).write_text(
             safe_html(store.body(p["sha"], p["content_type"]), p["url"], link_for, banner, live_assets,
                       asset_for=None if live_assets or not has_assets else asset_file), "utf-8")
-    shots = {}
+    shots, parts = {}, {}
     if screenshots:
         shots = render_screens(store, snap, out, limit=max_screens)
+        pj = out / "screens" / "parts.json"
+        parts = json.loads(pj.read_text()) if pj.exists() else {}
     rows = "".join(
         f"<tr><td>{htmllib.escape(str(p['status'] or 'failed'))}</td>"
         f"<td>{'<a href=' + json.dumps(names[p['key']]) + '>' if p['sha'] and 'html' in (p['content_type'] or '') else ''}"
         f"{htmllib.escape(p['title'] or p['key'])}{'</a>' if p['sha'] and 'html' in (p['content_type'] or '') else ''}"
         f"<div class=u>{htmllib.escape(p['url'])}</div></td><td>{p['words']}</td>"
         f"<td>{htmllib.escape(p['fetched_at'])}</td>"
-        f"<td>{'<img loading=lazy src=' + json.dumps(shots[p['key']]) + '>' if p['key'] in shots else ''}</td></tr>"
+        f"<td>{'<img loading=lazy src=' + json.dumps(shots[p['key']]) + '>' if p['key'] in shots else ''}"
+        f"{''.join(' <a href=' + json.dumps(x) + '>part ' + str(i + 2) + '</a>' for i, x in enumerate(parts.get(p['key'], [])[1:]))}"
+        "</td></tr>"
         for p in snap["pages"])
     s = snap["summary"]
     (out / "index.html").write_text(
@@ -585,7 +597,7 @@ def export(store: Store, host: str, out_dir: str | Path, at: str | None = None, 
         f"{htmllib.escape(str(s['last']))}. Scripts are removed; links between saved pages stay in this copy.</p>"
         "<table><tr><th>Status</th><th>Page</th><th>Words</th><th>Captured</th><th>Screenshot</th></tr>"
         + rows + "</table>", "utf-8")
-    manifest = {**snap, "files": names, "screenshots": shots}
+    manifest = {**snap, "files": names, "screenshots": shots, "screenshot_parts": parts}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
     return {"dir": str(out), "pages": s["pages"], "screenshots": len(shots), "at": snap["at"],
             "assets": sum(1 for v in files.values() if v)}

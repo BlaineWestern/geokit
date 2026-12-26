@@ -842,17 +842,17 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                         headers={"Content-Security-Policy": csp, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer"})
 
-    @app.get("/api/captures/page/{cid}/screenshot")
-    def capture_screenshot(cid: int):
-        """PNG of the saved page, rendered from the database with the network blocked (cached)."""
+    def screenshot_files(cid: int) -> list[Path]:
+        """PNG part(s) of the saved page, rendered from the database with the network blocked (cached).
+        Pages taller than 15,000px come in several parts."""
         st = cap_store()
         try:
             c = st.capture(cid)
             if not c or "html" not in (c["content_type"] or ""):
                 raise HTTPException(404, "No saved HTML for this capture")
             out = data / "screens"
-            png = out / f"{c['body_sha'][:24]}-{re.sub(r'[^0-9]', '', c['fetched_at'])[:14]}.png"
-            if not png.exists():
+            stem = f"{c['body_sha'][:24]}-{re.sub(r'[^0-9]', '', c['fetched_at'])[:14]}"
+            if not (out / f"{stem}.png").exists():
                 from .render import browser_available
                 if not browser_available():
                     raise HTTPException(501, "Screenshots need Chrome or Playwright's Chromium")
@@ -863,11 +863,29 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                 if not shots:
                     raise HTTPException(500, "Couldn't render this page")
                 out.mkdir(parents=True, exist_ok=True)
-                (tmp / shots["p"]).replace(png)
+                for f in sorted((tmp / "screens").glob("*.png")):
+                    suffix = f.stem.split("-", 1)[1] if "-" in f.stem else ""
+                    f.replace(out / (f"{stem}-{suffix}.png" if suffix else f"{stem}.png"))
                 _shutil.rmtree(tmp, ignore_errors=True)
         finally:
             st.close()
-        return FileResponse(png, media_type="image/png")
+        rest = sorted(out.glob(f"{stem}-*.png"), key=lambda f: int(f.stem.rsplit("-", 1)[1]))
+        return [out / f"{stem}.png", *rest]
+
+    @app.get("/api/captures/page/{cid}/screenshot.png")
+    def capture_screenshot_png(cid: int, part: int = 1):
+        files = screenshot_files(cid)
+        if not 1 <= part <= len(files):
+            raise HTTPException(404, "No such part")
+        return FileResponse(files[part - 1], media_type="image/png")
+
+    @app.get("/api/captures/page/{cid}/screenshot")
+    def capture_screenshot(cid: int):
+        """The whole screenshot: every part, one under the other."""
+        files = screenshot_files(cid)
+        imgs = "".join(f'<img src="/api/captures/page/{cid}/screenshot.png?part={i + 1}" alt="">' for i in range(len(files)))
+        return Response("<!doctype html><meta charset=utf-8><title>Screenshot</title><style>body{margin:0;background:#eee}"
+                        "img{display:block;max-width:100%;margin:0 auto}</style>" + imgs, media_type="text/html")
 
     @app.post("/api/captures/{host}/export")
     def capture_export(host: str, body: ExportBody):
