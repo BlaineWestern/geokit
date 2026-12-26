@@ -142,7 +142,7 @@ EFFORT = {
     "js_dependent": "high", "fetch_failed": "medium",
 }
 CHECK_EFFORT = {
-    "AI search and user bots allowed in robots.txt": "low", "llms.txt present": "low",
+    "AI search and user bots allowed in robots.txt": "low", "llms.txt present": "low", "llms.txt is missing": "low", "llms.txt is very short": "low",
     "WebSite schema on the home page": "low", "Organization schema with sameAs": "low",
     "CDN/firewall does not block AI crawlers": "low", "sameAs profiles resolve": "low",
     "Content readable without JavaScript": "high", "Rendered vs raw HTML parity": "high",
@@ -190,9 +190,9 @@ def from_audit(d: dict) -> list[dict]:
     return out
 
 
-def _check_title(check: str, status: str) -> str:
+def _check_title(check: str, status: str, missing: bool = True) -> str:
     if check == "llms.txt present" and status == "warn":
-        return "Optional: llms.txt is missing or very short"
+        return "Optional: llms.txt is " + ("missing" if missing else "very short")
     return ("Not met: " if status == "fail" else "Partly met: ") + check
 
 
@@ -205,7 +205,7 @@ def from_checklist_items(items: list[dict], module: str, skip_sections=("Trackin
         if i["check"] == "llms.txt present" and i["status"] == "warn":
             pr = "notice"
         urls = [u for u in (i.get("detail") or "").split(", ") if u.startswith("http")]
-        out.append(_mk(module, _slug(i["check"]), _check_title(i["check"], i["status"]), pr, urls, i.get("detail", ""),
+        out.append(_mk(module, _slug(i["check"]), _check_title(i["check"], i["status"], bool(i.get("fix"))), pr, urls, i.get("detail", ""),
                        CHECK_WHY.get(i["check"], ""), i.get("fix", ""), {"section": i["section"]}))
     return out
 
@@ -415,7 +415,8 @@ def from_magpie(d: dict) -> list[dict]:
         urls = [u for x in rs for u in ([x["closest_url"]] if x.get("closest_url") else
                                         [s["url"] for s in x.get("steps", []) if s.get("url")][-3:])]
         out.append(_mk("agents", _slug(goal + agents[0]), title + who,
-                       "warning" if success or (r.get("type") != "action" and not blocked) else "serious",
+                       # A fact the site never states may be left out on purpose, so it ranks below real faults.
+                       "notice" if r.get("cause") == "not_on_site" else "warning" if success or (r.get("type") != "action" and not blocked) else "serious",
                        list(dict.fromkeys(urls)), detail=tries + cause + (r.get("reason") or ""),
                        why="Assistants increasingly complete tasks for users. A task they can't finish is a lost lead.",
                        fix=r.get("cause_fix") or "Fix what blocked the agent (see the reason and steps), then re-run the task.",

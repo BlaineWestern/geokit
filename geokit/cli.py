@@ -547,7 +547,7 @@ def main(argv=None):
         n = len(res["user_agents"])
         split = f" ({len(tasks)} tasks, each as {n} kinds of visitor)" if n > 1 else ""
         print(f"Confirmed {s['succeeded']} of {s['counted']}{split}: {s['score']}%. "
-              f"{s.get('likely', 0)} more likely (judged on matching words: check by hand)")
+              f"{s.get('likely', 0)} more likely (check these by hand)")
         for r_ in res["results"]:
             tag = r_["verdict"].upper() + (f" {r_['passed']}/{r_['counted']}" if r_["runs"] > 1 else "")
             print(f"{tag:<12} [{r_['user_agent']}] {r_['goal']}" + (f" -> {r_.get('answer_url')}" if r_["success"] else "")

@@ -292,7 +292,10 @@ PERSON_GOAL = {"runs", "owns", "owner", "founded", "founder", "leads", "manages"
 ROLE = re.compile(r"\b(founder|co-founder|founded by|director|owner|ceo|chief executive|managing partner|principal|"
                   r"head of studio|run by|led by)\b", re.I)
 PRICE_WORDS = {"price", "prices", "pricing", "cost", "costs", "fee", "fees", "charge", "charges", "rate", "rates"}
-PHONE_WORDS = {"phone", "telephone", "mobile", "call", "ring"}
+# Wants to speak on the phone: "find the phone number", "call the studio", "who to ring". Not "a mobile app",
+# "a phone case" or "a call for proposals".
+WANTS_PHONE = re.compile(r"\b(tele)?phone\b(?! (app|apps|case|cases|shop|repair|game))|\bmobile (number|no)\b|"
+                         r"^(call|ring)\b(?! for)|\b(to|and|or) (call|ring)\b|\b(call|ring) (the|us|them|someone)\b", re.I)
 BOOKING_WORDS = {"book", "booking", "schedule", "arrange", "callback", "appointment", "meeting", "demo"}
 PHONE_NUMBER = re.compile(r"(?<![\d.])(\+|\(?0)[\d\s().-]{8,18}\d")
 
@@ -301,7 +304,7 @@ def contact_route(goal: str, contacts: list) -> tuple[list, bool]:
     """(the contact links that serve this goal, whether they settle it). Someone who wants a phone number
     isn't helped by an email address, and an email link might lead to a booked call but doesn't book it."""
     g = set(re.findall(r"[a-z]+", goal.lower()))
-    kinds = ({"phone"} if g & PHONE_WORDS else set()) | ({"email"} if g & {"email", "mail"} else set())
+    kinds = ({"phone"} if WANTS_PHONE.search(goal) else set()) | ({"email"} if g & {"email", "mail"} else set())
     if g & BOOKING_WORDS:
         return contacts, False
     if kinds:
@@ -353,7 +356,7 @@ def _answer_score(goal: str, v: View, ignore: set[str] = frozenset(), strict: bo
         return 0.0
     if strict and set(terms) & PRICE_WORDS and not AMOUNT.search(v.text):
         return 0.0
-    if strict and set(terms) & {"phone", "telephone", "mobile"} and not PHONE_NUMBER.search(v.text):
+    if strict and WANTS_PHONE.search(goal) and not PHONE_NUMBER.search(v.text):
         return 0.0
     if strict and set(terms) & PERSON_GOAL and not ROLE.search(v.text):
         return 0.0
@@ -523,7 +526,8 @@ def explore(site: Site, task: dict, max_steps: int = 15) -> dict:
 def _orphan(site: Site, v: View, notes: list) -> dict:
     """Flag an answer on a page that only the sitemap mentions: people and most agents would miss it."""
     key = page_key(v.url)
-    if key == page_key(site.start) or any(page_key(u) == key for p in site.cache.values() for _, u in p.links):
+    others = [p for p in site.cache.values() if page_key(p.url) != key]      # a page's own menu links to itself
+    if key == page_key(site.start) or any(page_key(u) == key for p in others for _, u in p.links):
         return {}
     notes.append(f"No page the agent read links to {urlparse(v.url).path}. It was only found in the sitemap or llms.txt.")
     return {"sitemap_only": True}

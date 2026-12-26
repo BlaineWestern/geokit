@@ -166,11 +166,11 @@ SIDEWAYS = r"""
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     // Text can run past its own box, so measure what's in the box too.
     const right = s.overflowX === 'visible' ? Math.max(r.right, r.left + el.scrollWidth) : r.right;
-    if (r.width < 2 || r.height < 2 || s.visibility === 'hidden' || right < far) continue;
+    if (r.width < 2 || r.height < 2 || s.visibility === 'hidden' || right < far - 2) continue;   // 2 px: scrollWidth is rounded
     let p = el.parentElement, cut = false;
     while (p && p !== document.body) { if (getComputedStyle(p).overflowX !== 'visible') { cut = true; break; } p = p.parentElement; }
     if (cut) continue;
-    if (right > far || (worst && worst.contains(el))) { worst = el; far = right; }
+    if (right > far + 2 || (worst && worst.contains(el))) { worst = el; far = Math.max(far, right); }
   }
   return {over, what: worst ? worst.tagName.toLowerCase() : '',
           text: worst ? (worst.innerText || worst.alt || '').replace(/\s+/g, ' ').trim().slice(0, 80) : ''};

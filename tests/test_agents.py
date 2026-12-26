@@ -270,7 +270,7 @@ def test_one_issue_and_one_fix_for_the_same_failure():
     titles = [i["title"] for i in found if i["evidence"].get("agents")]
     assert titles == ["Agent couldn't: Book a call (as browser, ChatGPT-User)", "Agents are turned away: Book a call (as Claude-User)"]
     assert next(i for i in found if "couldn't" in i["title"])["detail"].startswith("0 of 4 tries")
-    other = issues._mk("ai_access", "llms", "Optional: llms.txt is missing or very short", "warning", ["https://a.test/b"])
+    other = issues._mk("ai_access", "llms", "Optional: llms.txt is missing", "warning", ["https://a.test/b"])
     nofix = issues._mk("entity", "org", "Not met: Organization schema", "serious")
     text = fixprompt.build(found + [other, nofix])["prompt"]
     assert text.count("llms.txt is missing") == 1 and "https://a.test/b" in text
@@ -282,11 +282,11 @@ def test_one_issue_and_one_fix_for_the_same_failure():
 
 REAL = {
     "/": """<html><head><title>Studio</title></head><body><nav><a href="#contact">Contact</a> <a href="/about">About</a></nav>
-<h1 style="white-space:nowrap;font-size:72px">We tell long stories rooted in people, places and carefully gathered data</h1>
+<section><h1 style="white-space:nowrap;font-size:72.3px">We tell long stories rooted in people, places and carefully gathered data</h1></section>
 <div style="height:2000px"></div><p>PreFlight has <b>10,000+ users</b>.</p>
 <section id="contact"><a href="mailto:hello@studio.test">Say hello</a></section></body></html>""",
     "/about": "<html><head><title>About</title></head><body><h1>About</h1><p>We are based in Brighton.</p></body></html>",
-    "/work": "<html><head><title>Work</title></head><body><h1>Case studies</h1><p>A map for a river trust.</p></body></html>",
+    "/work": "<html><head><title>Work</title></head><body><nav><a href='/work'>Work</a></nav><h1>Case studies</h1><p>A map for a river trust.</p></body></html>",
     "/robots.txt": "Sitemap: {base}/sitemap.xml",
     "/sitemap.xml": '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
                     "<url><loc>{base}/</loc></url><url><loc>{base}/work</loc></url></urlset>",
@@ -341,4 +341,13 @@ def test_live_browser_shows_its_proof_and_sees_a_cut_off_page(real, tmp_path):
     kept = {s["shot"] for r in res["results"] for s in r["steps"] if s.get("shot")}
     assert kept == {p.name for p in tmp_path.glob("*.jpg")}                        # no screenshot without a step
     fits = next(c for c in res["site_checks"] if c["check"].startswith("Home page fits"))
-    assert fits["status"] == "warn" and "1280" in fits["detail"] and "long stories" in fits["detail"]
+    assert fits["status"] == "warn" and "1280" in fits["detail"] and "<h1> “We tell long stories" in fits["detail"]
+
+
+@pytest.mark.parametrize("goal, wants", [
+    ("Find the studio's phone number", True), ("Call the studio", True), ("Find who to ring about a repair", True),
+    ("Find the mobile number", True), ("Contact the studio about a mobile app", False), ("Contact us about a phone app", False),
+    ("Contact the studio about a call for proposals", False), ("Email the studio", False)])
+def test_only_a_wish_to_phone_needs_a_phone_number(goal, wants):
+    email = [("email", "hello@studio.test")]
+    assert magpie.contact_route(goal, email) == (([], True) if wants else (email, True))
