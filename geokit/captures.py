@@ -734,6 +734,16 @@ SCROLL_JS = """async () => { const step = innerHeight * 0.8, wait = ms => new Pr
   scrollTo(0, 0); await wait(400); }"""
 
 
+SCROLL_DOWN_JS = """async () => { const step = innerHeight * 0.8;
+  for (let y = scrollY; y < document.documentElement.scrollHeight && y < 120000; y += step) {
+    scrollTo(0, y); await new Promise(r => setTimeout(r, 60)); }
+  scrollTo(0, document.documentElement.scrollHeight); }"""
+
+MISSING_IMAGES_JS = """() => [...document.images].filter(i => { const r = i.getBoundingClientRect();
+  return r.width > 1 && r.height > 1 && getComputedStyle(i).visibility !== 'hidden' && (!i.complete || !i.naturalWidth)
+    && (i.currentSrc || i.src) && !(i.currentSrc || i.src).startsWith('data:'); }).length"""
+
+
 def replay_html(html: str) -> str:
     """The captured page as it was, its own scripts included, for screenshots in a browser whose every
     request is answered from the database (or refused). Only redirects and consent pop-ups are removed."""
@@ -847,6 +857,7 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                     page.evaluate(REVEAL_JS, not replay)
                     page.wait_for_timeout(200)
                     hidden = page.evaluate(HIDDEN_WORDS_JS)
+                missing = page.evaluate(MISSING_IMAGES_JS)
                 full = page.evaluate("Math.min(document.documentElement.scrollHeight, %d)" % max_total)
                 # very long pages are split into parts of at most max_height each: 0000.png, 0000-2.png, ...
                 files, y, part = [], 0, 1
@@ -854,7 +865,7 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                     h = min(max_height, max(height, full) - y)
                     files.append((y, h, part))
                     y, part = y + h, part + 1
-                return page, ctx, files, hidden
+                return page, ctx, files, (hidden, missing)
             except Exception:
                 ctx.close()
                 raise
@@ -866,7 +877,7 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
             tries = [False] if why else [True, False]
             for replay in tries:
                 try:
-                    page, ctx, files, hidden = draw(p, raw_html, replay)
+                    page, ctx, files, (hidden, missing) = draw(p, raw_html, replay)
                 except Exception as e:  # noqa: BLE001 - fall back, or skip this page; one bad page shouldn't stop the rest
                     why = why or f"replay failed: {str(e).splitlines()[0][:160]}"
                     continue
@@ -878,7 +889,7 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                         if part > 1:
                             parts.setdefault(p["key"], [name]).append(pname)
                     shots[p["key"]] = name
-                    modes[p["key"]] = {"mode": "scripts" if replay else "static", "hidden_words": hidden,
+                    modes[p["key"]] = {"mode": "scripts" if replay else "static", "hidden_words": hidden, "missing_images": missing,
                                        **({} if replay else {"why_not_scripts": why})}
                     break
                 except Exception:  # noqa: BLE001
@@ -907,7 +918,7 @@ class _Recorder:
         self.lock = threading.Lock()
 
     def record(self, store: "Store", url: str, html: str, user_agent: str, delay: float = 0.0,
-               timeout: float = 90.0) -> int:
+               timeout: float = 180.0) -> int:
         with self.lock:
             if not self.ok:
                 return 0
@@ -977,14 +988,30 @@ class _Recorder:
         try:
             ctx.route("**/*", handle)
             page = ctx.new_page()
+            busy = [0]
+            page.on("request", lambda r: busy.__setitem__(0, busy[0] + 1))
+            page.on("requestfinished", lambda r: busy.__setitem__(0, busy[0] - 1))
+            page.on("requestfailed", lambda r: busy.__setitem__(0, busy[0] - 1))
+
+            def settle(quiet_ms: int = 1000, most_ms: int = 20000):
+                """Until nothing has been loading for a second (pages that poll never settle: give up)."""
+                quiet = waited = 0
+                while quiet < quiet_ms and waited < most_ms:
+                    page.wait_for_timeout(100)
+                    waited += 100
+                    quiet = quiet + 100 if busy[0] <= 0 else 0
             page.goto(url, wait_until="load", timeout=30000)
-            page.wait_for_timeout(800)
-            page.evaluate(SCROLL_JS)
+            settle()
+            # pages that load more as you reach the bottom: scroll, let each batch (and its photos) arrive,
+            # and go again until the page stops growing
+            for _ in range(15):
+                h = page.evaluate("document.documentElement.scrollHeight")
+                page.evaluate(SCROLL_DOWN_JS)
+                settle()
+                if page.evaluate("document.documentElement.scrollHeight") <= h or h > 120000:
+                    break
             page.evaluate(WAIT_IMAGES_JS)
-            try:
-                page.wait_for_load_state("networkidle", timeout=6000)
-            except Exception:  # noqa: BLE001 - pages that poll never go idle
-                pass
+            settle()
         finally:
             ctx.close()
         return saved[0]

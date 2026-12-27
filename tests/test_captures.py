@@ -284,7 +284,7 @@ def test_browser_capture_then_replay_without_blank_sections(tmp_path, monkeypatc
         srv.shutdown()
         captures.export(st, "127.0.0.1", tmp_path / "e", screenshots=True)
         m = json.loads((tmp_path / "e" / "screens" / "modes.json").read_text())["127.0.0.1/"]
-        assert m["mode"] == "scripts" and m["hidden_words"] == 0, m
+        assert m["mode"] == "scripts" and m["hidden_words"] == 0 and m["missing_images"] == 0, m
     finally:
         captures.stop()
 
@@ -305,15 +305,20 @@ def test_browser_capture_saves_what_loads_on_scroll(tmp_path, monkeypatch):
     pages = {
         "/": '<html><head><script src="/more.js"></script></head><body><div id=list style="height:2000px">first</div></body></html>',
         # a second batch of projects arrives once the visitor reaches the bottom
-        "/more.js": "let done=false;addEventListener('scroll',()=>{if(!done&&scrollY+innerHeight>=document.body.scrollHeight-50){"
-                    "done=true;const i=document.createElement('img');i.src='/batch2.svg';document.body.appendChild(i);}});",
+        # three more batches, each arriving a little later, once the visitor reaches the bottom
+        "/more.js": "let n=0,busy=false;addEventListener('scroll',()=>{if(!busy&&n<3&&scrollY+innerHeight>="
+                    "document.body.scrollHeight-50){busy=true;setTimeout(()=>{n++;const d=document.createElement('div');"
+                    "d.style.height='1500px';const i=document.createElement('img');i.src='/batch'+n+'.svg';d.appendChild(i);"
+                    "document.body.appendChild(d);busy=false},700)}});",
+        "/batch1.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+        "/batch3.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
         "/batch2.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
     }
     srv, url = _site(pages)
     st = captures.start(tmp_path / "s.db", assets=True)
     try:
         Http().get(url + "/")
-        assert st.asset(url + "/batch2.svg")
+        assert all(st.asset(f"{url}/batch{n}.svg") for n in (1, 2, 3))
     finally:
         captures.stop()
         srv.shutdown()
