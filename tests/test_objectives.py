@@ -232,7 +232,27 @@ def test_crawlers_judges_access_alone(store):
     assert (ok["status"], ok["measured"]) == ("met", "All 2 can")              # a low score or a blocked training crawler doesn't count
     bad = saved(OAI_SearchBot="ok", Claude_User="blocked")
     assert (bad["status"], bad["measured"]) == ("not_met", "1 of 2 can") and "Claude-User" in bad["detail"]
+    bots[1].update(allowed_all=False, blocked_urls=["https://acme.test/work"])
+    assert "Claude-User (robots.txt, e.g. https://acme.test/work)" in saved(OAI_SearchBot="ok", Claude_User="ok")["detail"]
+    bots[1].update(allowed_all=True, blocked_urls=[])
     assert saved(OAI_SearchBot="error", Claude_User="ok")["status"] == "untested"
+
+
+def test_crawler_rules_are_checked_for_pages_only_the_sitemap_lists():
+    from geokit import ai_access
+    pages = {"/": "<html><body>Home</body></html>"}
+    srv, url = _serve(pages, {})
+    pages["/robots.txt"] = f"User-agent: Claude-User\nDisallow: /work\n\nSitemap: {url}/sitemap.xml"
+    pages["/sitemap.xml"] = f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>{url}/work</loc></url></urlset>'
+    try:
+        d = ai_access.run(url + "/", check_common_crawl=False)
+    finally:
+        srv.shutdown()
+    assert d["robots_pages"] == 2 and next(r for r in d["robots"] if r["bot"] == "Claude-User")["blocked_urls"] == [url + "/work"]
+
+
+def test_no_prompts_is_given_as_the_reason(store):
+    assert "no prompts yet" in _one({**_cfg({"type": "mentioned"}), "prompts": []}, store[0])["detail"]
 
 
 def test_a_config_without_prompts_still_works(tmp_path):

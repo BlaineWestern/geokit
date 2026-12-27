@@ -230,7 +230,7 @@ def _target(t: dict) -> str:
         "page": lambda: f"{re.sub(r'^https?://(www[.])?', '', t['url']).rstrip('/')} " + " and ".join(
             ([f"says {' and '.join('“' + s + '”' for s in t['says'])}"] if t.get("says") else [])
             + (["links to your site"] if t.get("links") else [])),
-        "crawlers": lambda: "AI search tools can open the pages checked, and get the same content as people",
+        "crawlers": lambda: "AI search tools can open the site",
         "score": lambda: f"{SCORES[t['of']][0]} scores at least {t['min']}",
         "mentioned": lambda: f"AI answers{about} mention you at least {t['min']}% of the time",
         "cited": lambda: f"AI answers{about} link to your site at least {t['min']}% of the time",
@@ -314,16 +314,20 @@ def run_test(t: dict, res: Results) -> dict:
         m, got = res.find("ai_access", _crawlers)
         if not m:
             return out
-        names, shut, unsure = got
+        names, shut, unsure, d = got
         if shut:
-            return done(m, False, f"{len(names) - len(shut)} of {len(names)} can", "Kept out or shown less: " + ", ".join(shut))
+            return done(m, False, f"{len(names) - len(shut)} of {len(names)} can", "Kept out, or shown under half the page: " + ", ".join(shut))
         if unsure:
             return done(m, False, "Couldn't tell", "The site didn't answer properly for: " + ", ".join(unsure), status="untested")
-        return done(m, True, f"All {len(names)} can")
+        n = d.get("robots_pages")
+        return done(m, True, f"All {len(names)} can", "Each opened the page you test from"
+                    + (f", and robots.txt lets them into {'that page' if n == 1 else f'all {n} pages checked'}." if n else "."))
     if kind in ("mentioned", "cited", "beats", "known_for"):
         m, recs = res.find("visibility", lambda d: _answers(d, t))
         if not m:
-            if t.get("prompt") and t["prompt"].lower() not in [_text(p).lower() for p in res.cfg.get("prompts") or []]:
+            if not res.cfg.get("prompts"):
+                out["detail"] = "This brand has no prompts yet, so there is nothing to ask AI. Add some in Brands & prompts."
+            elif t.get("prompt") and t["prompt"].lower() not in [_text(p).lower() for p in res.cfg.get("prompts") or []]:
                 out["detail"] = "This question isn't in your prompts, so AI isn't asked it. Add it in Brands & prompts."
             return out
         few = f"Only {_n(recs)}, so this could change by chance. More runs per prompt make it steadier." if len(recs) < FEW_ANSWERS else None
@@ -371,14 +375,16 @@ def run_test(t: dict, res: Results) -> dict:
 
 
 def _crawlers(d: dict):
-    """(crawlers that search or fetch pages for people, those kept out, those the test couldn't settle). Training crawlers are left
+    """(crawlers that search or fetch pages for people, those kept out, those the test couldn't settle, the scan). Training crawlers are left
     out: blocking them is a choice, and doesn't stop AI search."""
     rules = {r["bot"]: r["allowed_all"] for r in d.get("robots") or [] if r["purpose"] in ("search", "user")}
     if not rules:
         return None
     seen = {p["bot"]: p["verdict"] for p in d.get("probes") or []}
-    shut = [b for b, ok in rules.items() if not ok or seen.get(b) in ("blocked", "reduced")]
-    return list(rules), shut, [b for b in rules if b not in shut and seen.get(b, "ok") != "ok"]
+    pages = {r["bot"]: r.get("blocked_urls") or [] for r in d["robots"]}
+    shut = {b: f"{b} (robots.txt, e.g. {pages[b][0]})" if pages[b] else b
+            for b, ok in rules.items() if not ok or seen.get(b) in ("blocked", "reduced")}
+    return list(rules), list(shut.values()), [b for b in rules if b not in shut and seen.get(b, "ok") != "ok"], d
 
 
 def _text(p) -> str:
@@ -404,7 +410,7 @@ def _task(rs: list[dict], done, meta) -> dict:
     r = rs[0]
     flaky = [x for x in rs if x.get("flaky")]
     return done(meta, True, "Done" + (f" as {who(rs)}" if many else ""),
-                "It worked on most tries, not all" if flaky else " ".join(x for x in ((r.get("answer") or "")[:160], r.get("note")) if x) or None)
+                "It worked on most tries, not all" if flaky else ". ".join(x.rstrip(". ") for x in ((r.get("answer") or "")[:160], r.get("note")) if x) or None)
 
 
 # ---------------------------------------------------------------- the view

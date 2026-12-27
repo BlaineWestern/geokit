@@ -143,7 +143,7 @@ geokit objectives brand.yaml --test --paid    # also ask the AI models, with you
 |---|---|---|
 | `task` | An AI agent can find or do something on the site | free |
 | `page` | Any page, yours or not, contains words or links to you | free |
-| `crawlers` | The crawlers behind AI search can open the pages checked. Training crawlers aren't counted | free |
+| `crawlers` | The crawlers behind AI search can open the site: they fetch the start page, and robots.txt is checked for up to 211 pages. Training crawlers aren't counted | free |
 | `score` | AI access, technical health, GEO checklist or social previews reach a score | free |
 | `mentioned`, `cited`, `beats`, `known_for` | AI answers name you, link to you, name you more than a competitor, or connect you with a theme | paid AI calls |
 | `accurate` | What AI says about you is right | paid AI calls |
