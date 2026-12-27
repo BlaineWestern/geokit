@@ -83,7 +83,10 @@ class Store:
 
     def __init__(self, path: str | Path, assets: bool = False):
         self.path = str(path)
-        self.assets = assets                 # also save each page's CSS, images and fonts
+        self.assets = assets                 # also save each page's CSS, scripts, images and fonts
+        # ... and everything the page loads when it runs in a browser (files its scripts ask for, the
+        # image sizes a 1280px window picks); GEOKIT_CAPTURE_BROWSER=0 turns that off
+        self.browser = assets and os.environ.get("GEOKIT_CAPTURE_BROWSER", "1") not in ("", "0")
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._db = sqlite3.connect(self.path, check_same_thread=False, timeout=60)
@@ -134,6 +137,8 @@ class Store:
         self._record(fetched, user_agent, source, raw)
         if self.assets and fetched.ok and fetched.is_html and fetched.text and not BOT_WORDS.search(user_agent or ""):
             save_assets(self, fetched.final_url, fetched.text, _session(), user_agent, delay=delay)
+            if self.browser:
+                recorder().record(self, fetched.final_url, fetched.text, user_agent, delay)
 
     def _record(self, fetched, user_agent: str, source: str | None = None, raw: bytes | None = None):
         """Save an http.Fetched. `raw` is the response as sent (kept as bytes: decoding guesses the charset)."""
@@ -340,7 +345,7 @@ CSS_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", re.I)
 CSS_IMPORT = re.compile(r"@import\s+(?:url\()?['\"]?([^'\")\s;]+)", re.I)
 ASSET_TYPES = ("text/css", "image/", "font/", "application/font", "application/x-font", "application/vnd.ms-fontobject",
                "application/javascript", "text/javascript", "application/x-javascript", "application/ecmascript")
-SCRIPT_SRC = re.compile(r"<script\b[^>]*?\ssrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
+SCRIPT_SRC = re.compile(r"<script\b[^>]*?\ssrc\s*=\s*(?:[\"']([^\"']+)[\"']|([^\s>\"']+))", re.I)
 # analytics, ads and chat widgets: not needed to draw the page, and replaying them would only send beacons
 TRACKERS = re.compile(r"googletagmanager|google-analytics|googleadservices|doubleclick|facebook\.net|connect\.facebook|"
                       r"hotjar|clarity\.ms|snap\.licdn|linkedin\.com/(?:px|insight)|hs-scripts|hs-analytics|hubspot|"
@@ -364,7 +369,7 @@ def asset_urls(html: str, base: str) -> list[str]:
         if first and not first.startswith("data:"):
             out.append(urljoin(base, first))
     for v in SCRIPT_SRC.findall(html or ""):
-        u = urljoin(base, htmllib.unescape(v))
+        u = urljoin(base, htmllib.unescape(v[0] or v[1]))
         if not TRACKERS.search(u):
             out.append(u)
     for v in CSS_URL.findall(" ".join(re.findall(r"<style\b[^>]*>(.*?)</style>", html or "", re.I | re.S)) +
@@ -397,8 +402,8 @@ def save_assets(store: "Store", page_url: str, html: str, session, user_agent: s
                 timeout: float = 15.0, delay: float = 0.0, workers: int = ASSET_WORKERS) -> int:
     """Fetch and save a page's stylesheets, scripts, images and fonts (and what its CSS pulls in), so a
     snapshot can be shown as it looked. Each asset is fetched at most once every 12 hours. Several are
-    fetched at once; the scan's --delay spaces requests to the site's own host, other hosts (CDNs) get
-    at most 10 requests a second each."""
+    fetched at once; the site's own host gets at most 4 file requests a second (fewer if --delay is
+    shorter than that), other hosts (CDNs) at most 10 each."""
     from concurrent.futures import ThreadPoolExecutor
     site = host_of(page_url)
     seen: set[str] = set()
@@ -410,7 +415,7 @@ def save_assets(store: "Store", page_url: str, html: str, session, user_agent: s
             if count[0] >= limit:
                 return []
         h = host_of(u)
-        _throttle(max(delay, 0.1) if h == site else 0.1, h)
+        _throttle(max(min(delay, 0.25), 0.1) if h == site else 0.1, h)
         try:
             r = session.get(u, headers={"User-Agent": user_agent}, timeout=timeout, stream=True)
             raw = r.raw.read(MAX_BODY + 1, decode_content=True)
@@ -649,22 +654,31 @@ def export(store: Store, host: str, out_dir: str | Path, at: str | None = None, 
         + rows + "</table>", "utf-8")
     manifest = {**snap, "files": names, "screenshots": shots, "screenshot_parts": parts}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
+    failed = [k for k, m in (json.loads((out / "screens" / "modes.json").read_text()).items()
+                             if screenshots and (out / "screens" / "modes.json").exists() else []) if m.get("mode") == "failed"]
     return {"dir": str(out), "pages": s["pages"], "screenshots": len(shots), "at": snap["at"],
+            "screenshots_failed": failed,
             "assets": sum(1 for v in files.values() if v)}
 
 
-REVEAL_JS = """(slides = true) => { for (const el of document.querySelectorAll('body *')) {
+REVEAL_JS = """(slides = true) => {
+if (!document.getElementById('gk-shown')) { const st = document.createElement('style'); st.id = 'gk-shown';
+  st.textContent = '[data-gk-shown]{opacity:1!important;visibility:visible!important;transform:none!important;clip-path:none!important}';
+  (document.head || document.documentElement).appendChild(st); }
+const show = el => { el.setAttribute('data-gk-shown', ''); el.style.setProperty('opacity', '1', 'important');
+  el.style.setProperty('transform', 'none', 'important'); el.style.setProperty('visibility', 'visible', 'important'); };
+for (const el of document.querySelectorAll('body *')) {
   const cs = getComputedStyle(el);
   if (cs.position === 'fixed' || cs.display === 'none' || el.closest('[role=dialog],[aria-modal=true]')) continue;
   const r = el.getBoundingClientRect();
   if (parseFloat(cs.opacity) < 0.05 && r.width > 0 && r.height > 0 &&
-      ((el.innerText || '').trim().length > 20 || el.matches('img,svg,picture,video') ||
+      ((el.innerText || '').trim().length > 0 || el.matches('img,svg,picture,video') ||
        el.querySelector('img,svg,picture,video') || cs.backgroundImage !== 'none')) {
-    el.style.setProperty('opacity', '1', 'important'); el.style.setProperty('transform', 'none', 'important');
-    el.style.setProperty('visibility', 'visible', 'important');
-  } else if (cs.visibility === 'hidden' && r.width > 0 && r.height > 0 && el.querySelector('img,picture,svg') &&
-             !el.closest('nav,header,[role=menu],[aria-expanded]')) {
-    el.style.setProperty('visibility', 'visible', 'important');   // carousels waiting for their script
+    show(el);
+  } else if (cs.visibility === 'hidden' && r.width > 0 && r.height > 0 &&
+             (el.querySelector('img,picture,svg') || (el.textContent || '').trim().length > 0) &&
+             !el.closest('nav,header,[role=menu],[aria-expanded],[aria-hidden=true]')) {
+    show(el);   // carousels and sections waiting for their script
   }
 }
 if (!slides) return;
@@ -714,10 +728,58 @@ CONSENT_CSS = ("<style>#onetrust-consent-sdk,#CybotCookiebotDialog,#usercentrics
                "[id*=cookie-notice],[class*=cookie-notice]{display:none!important}</style>")
 
 # scroll the whole page so scroll-triggered effects and lazy images run, then back to the top
-SCROLL_JS = """async () => { const step = innerHeight * 0.8;
+SCROLL_JS = """async () => { const step = innerHeight * 0.8, wait = ms => new Promise(r => setTimeout(r, ms));
+  let y = 0;
+  for (let round = 0; round < 8; round++) {           // pages that load more as you scroll: until it stops growing
+    for (; y < document.documentElement.scrollHeight && y < 120000; y += step) { scrollTo(0, y); await wait(60); }
+    const h = document.documentElement.scrollHeight; await wait(900);
+    if (document.documentElement.scrollHeight <= h) break; }
+  scrollTo(0, 0); await wait(400); }"""
+
+
+SCROLL_DOWN_JS = """async () => { const step = innerHeight * 0.8;
+  // from the top each time: new batches land mid-page, above the footer, and lazy photos load only in view
   for (let y = 0; y < document.documentElement.scrollHeight && y < 120000; y += step) {
     scrollTo(0, y); await new Promise(r => setTimeout(r, 60)); }
-  scrollTo(0, 0); await new Promise(r => setTimeout(r, 400)); }"""
+  scrollTo(0, document.documentElement.scrollHeight); }"""
+
+MISSING_IMAGES_JS = """() => [...document.images].filter(i => { const r = i.getBoundingClientRect();
+  return r.width > 1 && r.height > 1 && getComputedStyle(i).visibility !== 'hidden' && (!i.complete || !i.naturalWidth)
+    && (i.currentSrc || i.src) && !(i.currentSrc || i.src).startsWith('data:'); }).length"""
+
+
+# a background fixed to the window (a moving canvas, a photo) shows behind every screen a visitor scrolls
+# through, but a full-page screenshot draws it once at the top: find it, so it can be repeated down the page
+FIXED_BG_JS = """() => { const out = [];
+  for (const el of document.querySelectorAll('body *')) { const c = getComputedStyle(el);
+    if (c.position !== 'fixed' || c.display === 'none' || c.visibility === 'hidden' || parseFloat(c.opacity) < 0.05) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < innerWidth * 0.9 || r.height < innerHeight * 0.9 || (el.innerText || '').trim()) continue;
+    if (el.closest('[role=dialog],[aria-modal=true]') || el.parentElement.closest('[data-gk-bg]')) continue;
+    el.setAttribute('data-gk-bg', String(out.length)); out.push(out.length); }
+  if (out.length) { const st = document.createElement('style'); st.id = 'gk-bg-only';
+    st.textContent = 'body *{visibility:hidden!important} [data-gk-bg],[data-gk-bg] *{visibility:visible!important}';
+    document.head.appendChild(st); }
+  return out.length; }"""
+
+TILE_BG_JS = """async (png) => { document.getElementById('gk-bg-only').remove();
+  const els = [...document.querySelectorAll('[data-gk-bg]')], first = els[0], c = getComputedStyle(first);
+  // canvases and gradients: every other repeat flipped, so edges meet edges and no seam shows; a photo
+  // would show upside down, so photos repeat as they are
+  const photo = els.some(e => e.querySelector('img,video,picture') || e.matches('img,video') ||
+    [e, ...e.querySelectorAll('*')].some(x => /url\\(/.test(getComputedStyle(x).backgroundImage)));
+  let tile = png, th = innerHeight;
+  if (!photo) { const i = new Image(); i.src = png; await i.decode();
+    const cv = document.createElement('canvas'); cv.width = i.width; cv.height = i.height * 2;
+    const g = cv.getContext('2d'); g.drawImage(i, 0, 0); g.translate(0, i.height * 2); g.scale(1, -1);
+    g.drawImage(i, 0, 0); tile = cv.toDataURL('image/png'); th = innerHeight * 2; }
+  const d = document.createElement('div');
+  d.style.cssText = 'position:absolute;left:0;top:0;width:100%;pointer-events:none;background:url(' + tile +
+    ') repeat-y 0 0 / 100% ' + th + 'px;z-index:' + (c.zIndex === 'auto' ? '0' : c.zIndex) +
+    ';height:' + document.documentElement.scrollHeight + 'px';
+  first.parentElement.insertBefore(d, first);
+  if (getComputedStyle(document.body).position === 'static') document.body.style.position = 'relative';
+  for (const e of els) e.style.setProperty('visibility', 'hidden', 'important'); }"""
 
 
 def replay_html(html: str) -> str:
@@ -732,16 +794,48 @@ def replay_html(html: str) -> str:
     return h
 
 
+HIDDEN_WORDS_JS = """() => { let n = 0;
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) { const t = w.currentNode, s = t.textContent.trim(), e = t.parentElement;
+    if (!s || !e || e.closest('script,style,noscript,template,nav,header,[role=menu],[aria-expanded],[aria-hidden=true],[role=dialog]')) continue;
+    const r = e.getBoundingClientRect(); if (!r.width || !r.height) continue;
+    for (let x = e; x && x !== document.documentElement; x = x.parentElement) {
+      const c = getComputedStyle(x); if (c.position === 'fixed') break;
+      if (parseFloat(c.opacity) < 0.05 || c.visibility === 'hidden') { n += s.split(/\\s+/).length; break; } } }
+  return n; }"""
+
 WAIT_IMAGES_JS = """() => Promise.race([
   Promise.all([...document.images].map(i => i.complete ? i.decode().catch(() => 0)
     : new Promise(r => { i.onload = i.onerror = r; }))).then(() => document.fonts ? document.fonts.ready : 0),
   new Promise(r => setTimeout(r, 15000))])"""
 
 
-def _has_saved_scripts(store: Store, html: str, url: str) -> bool:
-    srcs = [urljoin(url, htmllib.unescape(v)) for v in SCRIPT_SRC.findall(html or "")]
+def _scripts_missing(store: Store, html: str, url: str) -> str | None:
+    """Why the page's scripts can't be replayed, or None when they can."""
+    srcs = [urljoin(url, htmllib.unescape(a or b)) for a, b in SCRIPT_SRC.findall(html or "")]
     srcs = [u for u in srcs if not TRACKERS.search(u)]
-    return bool(srcs) and sum(1 for u in srcs if store.asset(u)) >= max(1, len(srcs) // 2)
+    if not srcs:
+        return "the page has no script files"
+    missing = [u for u in srcs if not store.asset(u)]
+    return f"{len(missing)} of {len(srcs)} script files weren't saved" if missing else None
+
+
+# the renderer never reaches the internet: every request is answered from the database or refused, and
+# what bypasses request routing (preconnects, DNS prefetch, pings, Chrome's own traffic) hits a dead proxy
+NO_NET = {"proxy": {"server": "http://127.0.0.1:9"},
+          "args": ["--no-pings", "--dns-prefetch-disable", "--disable-background-networking",
+                   "--disable-component-update", "--disable-domain-reliability", "--disable-sync",
+                   "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"]}
+SIZED = re.compile(r"-\d{2,5}x\d{2,5}(?=\.\w+(?:\?|$))")
+
+
+def asset_or_size(store: Store, url: str, at: str | None) -> dict | None:
+    """The saved copy of `url`, or for an image asked for at another size (photo-1280x720.webp) the
+    saved original (photo.webp)."""
+    a = store.asset(url, at)
+    if not a and SIZED.search(url):
+        a = store.asset(SIZED.sub("", url), at)
+    return a
 
 
 def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: int = 1280,
@@ -759,11 +853,11 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
     if not html_pages:
         return shots
     with sync_playwright() as pw:
-        b = pw.chromium.launch(**browser_kw())
+        b = pw.chromium.launch(**browser_kw(), **NO_NET)
         at = snap.get("at")
 
         def from_db(route):
-            a = store.asset(route.request.url, at)
+            a = asset_or_size(store, route.request.url, at)
             if a:
                 route.fulfill(status=200, body=a["data"], headers={"content-type": a["content_type"] or ""})
             else:
@@ -785,16 +879,28 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                 if replay:
                     page.wait_for_timeout(800)          # let the page's scripts set up carousels and effects
                     page.evaluate(SCROLL_JS)
-                    page.evaluate(REVEAL_JS, False)     # anything still waiting to fade in
+                    page.wait_for_timeout(1200)         # sections fade out again once back at the top
+                    page.evaluate(REVEAL_JS, False)     # anything still faded: shown by a rule scripts can't undo
                     text = page.evaluate("() => (document.body && document.body.innerText || '').length")
                     if text < 0.5 * len(_text(raw_html)):
                         raise RuntimeError("replay lost the page's text")
                 else:
-                    page.evaluate(REVEAL_JS)
+                    page.evaluate(REVEAL_JS, True)
                 page.evaluate("() => document.querySelectorAll('img').forEach(i => i.decoding = 'sync')")
                 page.evaluate(WAIT_IMAGES_JS)           # every image (and font) drawn before the shot
                 page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 page.wait_for_timeout(300)
+                if page.evaluate(FIXED_BG_JS):          # repeat a window-fixed background down the page
+                    import base64
+                    page.evaluate("() => scrollTo(0, 0)")
+                    png = page.screenshot(animations="disabled")
+                    page.evaluate(TILE_BG_JS, "data:image/png;base64," + base64.b64encode(png).decode())
+                hidden = page.evaluate(HIDDEN_WORDS_JS)
+                if hidden:                              # something faded again meanwhile: once more
+                    page.evaluate(REVEAL_JS, not replay)
+                    page.wait_for_timeout(200)
+                    hidden = page.evaluate(HIDDEN_WORDS_JS)
+                missing = page.evaluate(MISSING_IMAGES_JS)
                 full = page.evaluate("Math.min(document.documentElement.scrollHeight, %d)" % max_total)
                 # very long pages are split into parts of at most max_height each: 0000.png, 0000-2.png, ...
                 files, y, part = [], 0, 1
@@ -802,7 +908,7 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                     h = min(max_height, max(height, full) - y)
                     files.append((y, h, part))
                     y, part = y + h, part + 1
-                return page, ctx, files
+                return page, ctx, files, (hidden, missing)
             except Exception:
                 ctx.close()
                 raise
@@ -810,11 +916,16 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
         for i, p in enumerate(html_pages):
             name = f"screens/{i:04d}.png"
             raw_html = store.body(p["sha"], p["content_type"])
-            tries = [True, False] if scripts and _has_saved_scripts(store, raw_html, p["url"]) else [False]
+            why = "turned off" if not scripts else _scripts_missing(store, raw_html, p["url"])
+            errors = []
+            tries = [False] if why else [True, False]
             for replay in tries:
                 try:
-                    page, ctx, files = draw(p, raw_html, replay)
-                except Exception:  # noqa: BLE001 - fall back, or skip this page; one bad page shouldn't stop the rest
+                    page, ctx, files, (hidden, missing) = draw(p, raw_html, replay)
+                except Exception as e:  # noqa: BLE001 - fall back, or skip this page; one bad page shouldn't stop the rest
+                    msg = (str(e).splitlines() or [type(e).__name__])[0][:160]
+                    errors.append(("with scripts: " if replay else "script-free: ") + msg)
+                    why = why or f"replay failed: {msg}"
                     continue
                 try:
                     for y, h, part in files:
@@ -824,17 +935,146 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                         if part > 1:
                             parts.setdefault(p["key"], [name]).append(pname)
                     shots[p["key"]] = name
-                    modes[p["key"]] = "scripts" if replay else "static"
+                    modes[p["key"]] = {"mode": "scripts" if replay else "static", "hidden_words": hidden, "missing_images": missing,
+                                       **({} if replay else {"why_not_scripts": why})}
                     break
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
                     parts.pop(p["key"], None)
+                    errors.append(("with scripts: " if replay else "script-free: ") + str(e).splitlines()[0][:160])
                 finally:
                     ctx.close()
+            if p["key"] not in shots:                   # never silently missing: say which page and why
+                modes[p["key"]] = {"mode": "failed", "why": "; ".join(errors) or "unknown"}
         b.close()
     if parts:
         (out / "screens" / "parts.json").write_text(json.dumps(parts, indent=1))
     (out / "screens" / "modes.json").write_text(json.dumps(modes, indent=1))
     return shots
+
+
+# ---- recording what a page loads in a browser ---------------------------------------------------
+class _Recorder:
+    """One headless browser on its own thread (Playwright's sync API stays on the thread that started
+    it). Each captured page is opened in it at 1280px and scrolled through; every file it asks for that
+    isn't saved yet is fetched by geokit (same user agent, same politeness) and saved, so a replay later
+    has what the page's scripts load (more scripts, data files, the image size the window picks)."""
+
+    def __init__(self):
+        import queue
+        self.q: "queue.Queue" = queue.Queue()
+        self.ok = True
+        self.thread: threading.Thread | None = None
+        self.lock = threading.Lock()
+
+    def record(self, store: "Store", url: str, html: str, user_agent: str, delay: float = 0.0,
+               timeout: float = 180.0) -> int:
+        with self.lock:
+            if not self.ok:
+                return 0
+            if not self.thread:
+                self.thread = threading.Thread(target=self._run, daemon=True, name="geokit-capture-browser")
+                self.thread.start()
+        done, box = threading.Event(), [0]
+        self.q.put((store, url, html, user_agent, delay, done, box))
+        done.wait(timeout)
+        return box[0]
+
+    def _run(self):
+        try:
+            from playwright.sync_api import sync_playwright
+            from .render import browser_kw
+            pw = sync_playwright().start()
+            b = pw.chromium.launch(**browser_kw(), **NO_NET)
+        except Exception:  # noqa: BLE001 - no browser here: capture carries on without this step
+            self.ok = False
+            while True:
+                *_, done, _box = self.q.get()
+                done.set()
+        while True:
+            job = self.q.get()
+            try:
+                job[6][0] = self._one(b, *job[:5])
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                job[5].set()
+
+    def _one(self, b, store: "Store", url: str, html: str, user_agent: str, delay: float) -> int:
+        site, saved, first = host_of(url), [0], [True]
+        sess = _session()
+
+        def handle(route):
+            req = route.request
+            u = req.url.split("#")[0]
+            if first[0] and req.resource_type == "document":
+                first[0] = False
+                return route.fulfill(status=200, body=html.encode("utf-8"),
+                                     headers={"content-type": "text/html; charset=utf-8"})
+            if (req.method != "GET" or not u.startswith(("http://", "https://")) or TRACKERS.search(u)
+                    or req.resource_type in ("document", "media", "websocket", "eventsource")):
+                return route.abort()
+            a = store.asset(u) if store.has_asset(u) else None
+            if not a:
+                h = host_of(u)
+                _throttle(max(min(delay, 0.25), 0.1) if h == site else 0.1, h)
+                try:
+                    r = sess.get(u, headers={"User-Agent": user_agent, "Referer": url}, timeout=15, stream=True)
+                    raw = r.raw.read(MAX_BODY + 1, decode_content=True)
+                    r.close()
+                except Exception:  # noqa: BLE001
+                    return route.abort()
+                if len(raw) > MAX_BODY:
+                    return route.abort()
+                store.add(url=u, final_url=r.url, status=r.status_code,
+                          headers={k.lower(): v for k, v in r.headers.items()}, body=raw,
+                          user_agent=user_agent, source="asset")
+                saved[0] += 1
+                return route.fulfill(status=r.status_code, body=raw,
+                                     headers={"content-type": r.headers.get("content-type", "")})
+            return route.fulfill(status=200, body=a["data"], headers={"content-type": a["content_type"] or ""})
+
+        ctx = b.new_context(viewport={"width": 1280, "height": 800}, user_agent=user_agent, service_workers="block")
+        try:
+            ctx.route("**/*", handle)
+            page = ctx.new_page()
+            busy = [0]
+            page.on("request", lambda r: busy.__setitem__(0, busy[0] + 1))
+            page.on("requestfinished", lambda r: busy.__setitem__(0, busy[0] - 1))
+            page.on("requestfailed", lambda r: busy.__setitem__(0, busy[0] - 1))
+
+            def settle(quiet_ms: int = 1000, most_ms: int = 20000):
+                """Until nothing has been loading for a second (pages that poll never settle: give up)."""
+                quiet = waited = 0
+                while quiet < quiet_ms and waited < most_ms:
+                    page.wait_for_timeout(100)
+                    waited += 100
+                    quiet = quiet + 100 if busy[0] <= 0 else 0
+            page.goto(url, wait_until="load", timeout=30000)
+            settle()
+            # pages that load more as you reach the bottom: scroll, let each batch (and its photos) arrive,
+            # and go again until the page stops growing
+            for _ in range(15):
+                h = page.evaluate("document.documentElement.scrollHeight")
+                page.evaluate(SCROLL_DOWN_JS)
+                settle()
+                if page.evaluate("document.documentElement.scrollHeight") <= h or h > 120000:
+                    break
+            page.evaluate(WAIT_IMAGES_JS)
+            settle()
+        finally:
+            ctx.close()
+        return saved[0]
+
+
+_recorder: _Recorder | None = None
+
+
+def recorder() -> _Recorder:
+    global _recorder
+    with _active_lock:
+        if _recorder is None:
+            _recorder = _Recorder()
+        return _recorder
 
 
 # ---- turning capture on --------------------------------------------------------------------------

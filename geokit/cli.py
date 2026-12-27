@@ -56,7 +56,7 @@ def main(argv=None):
     a = sub.add_parser("audit", help="Crawl a site and report technical SEO issues")
     a.add_argument("url")
     a.add_argument("--max-pages", type=int, default=200)
-    a.add_argument("--delay", type=float, default=0.0, help="Minimum seconds between requests (shared by all workers)")
+    a.add_argument("--delay", type=float, default=0.0, help="Minimum seconds between page requests (shared by all workers). With --capture-assets, the site's own styles, scripts and images are fetched at up to 4 a second, gentler than a browser visit")
     a.add_argument("--workers", type=int, default=4, help="Parallel fetches (default 4)")
     a.add_argument("-o", "--out")
 
@@ -727,6 +727,9 @@ def _site_snapshot(args):
         r = captures.export(st, args.host, args.out, args.at, screenshots=args.screenshots, live_assets=args.live_assets,
                             scripts=not args.no_scripts)
         print(f"{r['pages']} pages, {r['screenshots']} screenshots → {r['dir']}/index.html")
+        if r.get("screenshots_failed"):
+            print(f"{len(r['screenshots_failed'])} screenshots failed (reasons in screens/modes.json): "
+                  + ", ".join(r["screenshots_failed"][:10]))
     elif args.scmd == "diff":
         d = st.diff(args.host, args.before, args.after)
         s = d["summary"]
