@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 import yaml
 
+from . import costs
 from . import engines as eng
 
 RRF_K = 60
@@ -173,7 +174,8 @@ def run(cfg: dict, engine_names: list[str] | None = None, runs: int | None = Non
         records = list(ex.map(do, jobs))
     return {"brand": brand, "ran_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "entities": [{"name": e["name"], "is_brand": e["is_brand"], "domains": e["domains"]} for e in ents],
-            "records": records, "summary": summarise(records, ents)}
+            "records": records, "summary": summarise(records, ents),
+            "cost": costs.summarise(records, cfg.get("pricing"))}
 
 
 def summarise(records: list[dict], ents: list[dict]) -> dict:

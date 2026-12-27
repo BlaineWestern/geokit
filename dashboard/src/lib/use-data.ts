@@ -26,6 +26,13 @@ export function useData<T>(load: () => Promise<T>, deps: unknown[] = [], pollMs?
     return () => clearInterval(t);
   }, [pollMs]);
 
+  // Reload when the sidebar's project switcher changes.
+  useEffect(() => {
+    const on = () => setTick((x) => x + 1);
+    window.addEventListener("geokit-project", on);
+    return () => window.removeEventListener("geokit-project", on);
+  }, []);
+
   const refresh = useCallback(() => setTick((x) => x + 1), []);
   return { data, error, loading, refresh };
 }

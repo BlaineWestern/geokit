@@ -75,7 +75,11 @@ def classify(q: str) -> list[str]:
 
 
 def run(path: str, brand_terms: list[str] | None = None, prompt_count: int = 25) -> dict:
-    rows = read(path)
+    return analyse(read(path), path, brand_terms, prompt_count)
+
+
+def analyse(rows: list[dict], source: str, brand_terms: list[str] | None = None, prompt_count: int = 25) -> dict:
+    """Mine query rows ({query, clicks, impressions, position}) from a CSV or the live API."""
     brand_rx = re.compile("|".join(re.escape(b) for b in brand_terms), re.I) if brand_terms else None
     tot_c = sum(r["clicks"] for r in rows) or 1
     tot_i = sum(r["impressions"] for r in rows) or 1
@@ -106,5 +110,5 @@ def run(path: str, brand_terms: list[str] | None = None, prompt_count: int = 25)
     # High impressions, low CTR: likely answered on the results page (AI Overviews or snippets).
     zero_click = sorted([r for r in rows if r["impressions"] >= 100 and r["clicks"] / max(r["impressions"], 1) < 0.01],
                         key=lambda r: -r["impressions"])[:25]
-    return {"source": path, "total_queries": len(rows), "total_clicks": int(tot_c), "total_impressions": int(tot_i),
+    return {"source": source, "total_queries": len(rows), "total_clicks": int(tot_c), "total_impressions": int(tot_i),
             "groups": summary, "suggested_prompts": prompts, "low_ctr_queries": zero_click}

@@ -148,7 +148,11 @@ def score(result: dict) -> tuple[int, list[str]]:
         pts -= 5
         recs.append("Add /llms.txt: a short Markdown map of your key pages for AI agents.")
     raw = result["raw_html"]
-    if raw["word_count"] < 150:
+    if raw.get("status") and raw["status"] >= 400:
+        pts -= 40
+        recs.insert(0, f"The home page returns HTTP {raw['status']}: people and every AI crawler get an error "
+                       "instead of the page. Fix this first; the other checks on the home page can't be judged until it loads.")
+    elif raw["word_count"] < 150:
         pts -= 20
         recs.append(f"The home page HTML has only {raw['word_count']} words without JavaScript. Server-render the main content.")
     ent = result["entity"]

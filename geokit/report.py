@@ -9,6 +9,28 @@ from jinja2 import Environment, PackageLoader, select_autoescape
 
 
 def kind(d: dict) -> str:
+    if "social_pages" in d:
+        return "social"
+    if d.get("kind") == "rewrite_plan":
+        return "rewrite_plan"
+    if d.get("source") == "search_console_api" and "page_queries" in d:
+        return "search_console"
+    if "rewrite_first" in d and "striking" in d:
+        return "opportunities"
+    if "page_score" in d and "recommendations" in d:
+        return "brief"
+    if "verdict" in d and "window" in d and "before" in d:
+        return "impact"
+    if "site_checks" in d and "results" in d and "agent" in d:
+        return "magpie"
+    if "config_prompts" in d and "tier" in d:
+        return "prompt_strategy"
+    if "prompts_checked" in d and "rows" in d:
+        return "persona_content"
+    if "publications" in d and "items" in d and "followed_links" in d.get("summary", {}):
+        return "coverage"
+    if "headline" in d and "sections" in d and "markdown" in d:
+        return "briefing"
     if "checklist" in d and "by_section" in d.get("summary", {}):
         return "checklist"
     if "suggested_prompts" in d and "groups" in d:
@@ -66,7 +88,8 @@ def to_pdf(html_path: str, pdf_path: str) -> Path:
     """Print the HTML report to PDF with Playwright (Chromium). Set GEOKIT_CHROME to use an existing browser."""
     import os
     from playwright.sync_api import sync_playwright
-    kw = {"executable_path": os.environ["GEOKIT_CHROME"]} if os.environ.get("GEOKIT_CHROME") else {}
+    from .render import browser_kw
+    kw = browser_kw()
     with sync_playwright() as pw:
         b = pw.chromium.launch(**kw)
         page = b.new_page()

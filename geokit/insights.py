@@ -58,6 +58,8 @@ def target_of(d: dict, kind: str) -> str | None:
         return d.get("start_url")
     if kind in ("visibility", "accuracy", "pr_targets"):
         return d.get("brand")
+    if kind in ("search_console", "opportunities", "rewrite_plan"):
+        return d.get("site")
     return d.get("url") or d.get("label") or d.get("source")
 
 
@@ -157,11 +159,30 @@ def brand_row(stats: dict) -> dict:
 
 # ---------- issues ----------
 
+def project_filter(cfg: dict | None):
+    """Match runs to a brand config: target on one of its domains, or naming the brand or an alias."""
+    if not cfg:
+        return None
+    b = cfg.get("brand") or {}
+    hosts = {host(d if "://" in d else "https://" + d) for d in b.get("domains", []) if d}
+    names = {str(x).lower() for x in [b.get("name"), *b.get("aliases", [])] if x}
+
+    def ok(m: dict) -> bool:
+        t = m.get("target")
+        if not t:
+            return False
+        return host(t) in hosts or str(t).lower() in names
+    return ok
+
+
 def scan_issues(runs: Runs, run_id: str | None = None, compare_id: str | None = None,
-                kinds=("audit", "ai_access", "entity", "content", "accuracy", "render", "cwv", "redirects")) -> dict:
+                kinds=("audit", "ai_access", "entity", "content", "accuracy", "render", "cwv", "redirects", "social",
+                       "opportunities", "search_console", "brief", "magpie"), match=None) -> dict:
     """Issues from one scan (compared with another), or from the latest scan of each module
     (each compared with the previous scan of the same module and target)."""
     metas = runs.metas()
+    if match:
+        metas = [m for m in metas if match(m)]
     picked = []
     if run_id:
         m = next((x for x in metas if x["id"] == run_id), None)
@@ -172,7 +193,7 @@ def scan_issues(runs: Runs, run_id: str | None = None, compare_id: str | None = 
     else:
         seen = set()
         for m in metas:
-            key = (m["kind"], host(m["target"]))
+            key = (m["kind"], m["target"] if m["kind"] == "brief" else host(m["target"]))
             if m["kind"] in kinds and key not in seen:
                 seen.add(key)
                 picked.append((m, _previous(metas, m)))
@@ -374,7 +395,9 @@ def overview(runs: Runs, engines=None, tags=None, period=None, compare: str = "s
             out["events"].append({"date": a["date"][:10], "kind": "note", "label": a.get("label", "")[:60], "id": a.get("id")})
     out["events"].sort(key=lambda e: e["date"])
     iss = scan_issues(runs)
-    out["fix_first"] = [i for i in iss["issues"] if i["change"] != "fixed"][:5]
+    # Fix first = best impact for the effort, not just the most severe.
+    out["fix_first"] = sorted([i for i in iss["issues"] if i["change"] != "fixed"],
+                              key=lambda i: -i.get("fix_order", 0))[:5]
     out["issue_counts"] = iss["counts"]
     return out
 

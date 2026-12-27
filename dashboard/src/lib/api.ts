@@ -3,7 +3,9 @@
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 export type Kind = "audit" | "ai_access" | "entity" | "content" | "visibility" | "accuracy" | "logs"
-  | "checklist" | "gsc" | "pr_targets" | "compare" | "referrals" | "cwv" | "render" | "redirects";
+  | "checklist" | "gsc" | "pr_targets" | "compare" | "referrals" | "cwv" | "render" | "redirects" | "social"
+  | "search_console" | "opportunities" | "brief" | "impact" | "rewrite_plan"
+  | "magpie" | "prompt_strategy" | "persona_content" | "coverage" | "briefing";
 
 export const KIND_LABEL: Record<string, string> = {
   checklist: "GEO checklist",
@@ -21,6 +23,17 @@ export const KIND_LABEL: Record<string, string> = {
   cwv: "Core Web Vitals",
   render: "JavaScript render",
   redirects: "Migration redirects",
+  social: "Social previews",
+  search_console: "Search Console data",
+  opportunities: "Pages to rewrite",
+  brief: "Rewrite brief",
+  impact: "Before/after check",
+  rewrite_plan: "Rewrite plan",
+  magpie: "Agent tasks",
+  prompt_strategy: "Prompt strategy",
+  persona_content: "Persona content",
+  coverage: "PR coverage",
+  briefing: "Briefing",
 };
 
 export type RunSummary = {
@@ -36,6 +49,11 @@ export type Job = {
 export type ConfigSummary = {
   name: string; brand?: string; prompts?: number; competitors?: number; engines?: string[]; error?: string;
 };
+
+/** The brand config picked in the sidebar's project switcher ("" = all). */
+export function currentProject(): string {
+  return typeof window === "undefined" ? "" : localStorage.getItem("geokit.project") || "";
+}
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(`${API}${path}`, {
@@ -63,12 +81,13 @@ export const api = {
   saveConfig: (name: string, text: string) =>
     req(`/api/configs/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify({ text }) }),
   history: () => req<any[]>(`/api/history`), // eslint-disable-line @typescript-eslint/no-explicit-any
-  status: () => req<Status>(`/api/status`),
+  status: () => req<Status>(`/api/status${currentProject() ? `?project=${encodeURIComponent(currentProject())}` : ""}`),
   overview: (q: string) => req<any>(`/api/overview${q ? `?${q}` : ""}`), // eslint-disable-line @typescript-eslint/no-explicit-any
   issues: (run?: string | null, compare?: string | null) => {
     const q = new URLSearchParams();
     if (run) q.set("run", run);
     if (compare) q.set("compare", compare);
+    if (!run && currentProject()) q.set("project", currentProject());
     return req<IssuesResponse>(`/api/issues${q.toString() ? `?${q}` : ""}`);
   },
   setIssueState: (id: string, patch: { status?: string; owner?: string }) =>
@@ -81,6 +100,18 @@ export const api = {
     return req<any>(`/api/evidence?${q}`); // eslint-disable-line @typescript-eslint/no-explicit-any
   },
   parsedConfig: (name: string) => req<any>(`/api/configs/${encodeURIComponent(name)}/parsed`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  captures: () => req<any>(`/api/captures`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  captureSettings: (patch: { enabled?: boolean; assets?: boolean }) =>
+    req<any>(`/api/captures/settings`, { method: "PUT", body: JSON.stringify(patch) }), // eslint-disable-line @typescript-eslint/no-explicit-any
+  visits: (host: string) => req<any[]>(`/api/captures/${encodeURIComponent(host)}/visits`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  snapshot: (host: string, at?: string | null) =>
+    req<any>(`/api/captures/${encodeURIComponent(host)}/snapshot${at ? `?at=${encodeURIComponent(at)}` : ""}`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  snapshotDiff: (host: string, before: string, after?: string | null) =>
+    req<any>(`/api/captures/${encodeURIComponent(host)}/diff?before=${encodeURIComponent(before)}${after ? `&after=${encodeURIComponent(after)}` : ""}`), // eslint-disable-line @typescript-eslint/no-explicit-any
+  exportSnapshot: (host: string, body: { at?: string | null; screenshots?: boolean }) =>
+    req<any>(`/api/captures/${encodeURIComponent(host)}/export`, { method: "POST", body: JSON.stringify(body) }), // eslint-disable-line @typescript-eslint/no-explicit-any
+  setTopics: (name: string, topics: string[]) =>
+    req<{ topics: string[] }>(`/api/configs/${encodeURIComponent(name)}/topics`, { method: "POST", body: JSON.stringify({ topics }) }),
   editPrompts: (name: string, body: { add?: { text: string; tags?: string[] }[]; remove?: string[] }) =>
     req<{ prompts: number; added: number; removed: number }>(`/api/configs/${encodeURIComponent(name)}/prompts`, { method: "POST", body: JSON.stringify(body) }),
   branding: () => req<{ client?: string; agency?: string; logo?: string; color?: string }>(`/api/branding`),
@@ -97,6 +128,20 @@ export const api = {
   addSchedule: (job: Record<string, unknown>, every_days: number) =>
     req(`/api/schedules`, { method: "POST", body: JSON.stringify({ job, every_days }) }),
   deleteSchedule: (id: string) => req(`/api/schedules/${id}`, { method: "DELETE" }),
+  googleStatus: () => req<GoogleStatus>(`/api/google/status`),
+  googleClient: (text: string) => req<{ saved: boolean }>(`/api/google/client`, { method: "POST", body: JSON.stringify({ text }) }),
+  googleSites: () => req<{ sites: { site: string; permission: string }[]; properties: { property: string; name: string; account: string }[] }>(`/api/google/sites`),
+  googleSettings: (b: { site?: string; property?: string; auto_refresh?: boolean }) =>
+    req(`/api/google/settings`, { method: "PUT", body: JSON.stringify(b) }),
+  googleLogout: () => req(`/api/google/logout`, { method: "POST" }),
+  search: () => req<any>(`/api/search`), // eslint-disable-line @typescript-eslint/no-explicit-any
+};
+
+export const googleLoginUrl = () => `${API}/api/google/login`;
+
+export type GoogleStatus = {
+  connected: boolean; method: string | null; email: string | null; site: string | null; property: string | null;
+  client_saved: boolean; error?: string; auto_refresh: boolean;
 };
 
 export function exportUrl(what: string, extra: Record<string, string | undefined | null> = {}) {
@@ -116,6 +161,7 @@ export type Issue = {
   detail: string; why: string; fix: string; evidence: Record<string, unknown>; change: string; delta: number | null;
   fixed_urls?: string[]; run_id: string; compared_with: string | null; target: string | null; scanned: string | null;
   status: string; owner: string | null;
+  effort?: "low" | "medium" | "high"; impact?: number; fix_order?: number;
 };
 export type IssuesResponse = {
   issues: Issue[]; counts: { priority: Record<string, number>; module: Record<string, number>; change: Record<string, number> };
@@ -129,7 +175,9 @@ export const pts = (x?: number | null) => (x === null || x === undefined ? null 
 
 export const MODULE_LABEL: Record<string, string> = {
   audit: "Technical", ai_access: "AI access", entity: "Entity", content: "On-page", accuracy: "Accuracy",
-  render: "JS render", cwv: "Web Vitals", redirects: "Redirects", checklist: "GEO checklist",
+  render: "JS render", cwv: "Web Vitals", redirects: "Redirects", checklist: "GEO checklist", social: "Social previews",
+  search: "Google Search", page: "Page score",
+  agents: "AI agents",
 };
 
 export function when(iso?: string | null) {

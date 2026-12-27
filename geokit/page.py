@@ -122,8 +122,8 @@ def parse(url: str, html: str) -> PageSignals:
         if not absu.startswith("http"):
             continue
         (s.internal_links if same_site(absu, url) else s.external_links).append(absu)
-    s.internal_links = sorted(set(s.internal_links))
-    s.external_links = sorted(set(s.external_links))
+    s.internal_links = list(dict.fromkeys(s.internal_links))   # page order: menu links come first
+    s.external_links = list(dict.fromkeys(s.external_links))
     imgs = soup.find_all("img")
     s.images = len(imgs)
     s.images_missing_alt = sum(1 for i in imgs if i.get("alt") is None)

@@ -21,7 +21,9 @@ import { useData } from "@/lib/use-data";
 const VERDICT: Record<string, { icon: typeof CircleCheck; color: string; label: string }> = {
   improved: { icon: CircleCheck, color: "#0aac23", label: "Improved" },
   "got worse": { icon: CircleX, color: "#dc3c3d", label: "Got worse" },
+  declined: { icon: CircleX, color: "#dc3c3d", label: "Got worse" },
   "no clear change": { icon: CircleMinus, color: "#fbb315", label: "No clear change" },
+  "too early": { icon: CircleDashed, color: "#8a8f98", label: "Too early" },
   "not enough data": { icon: CircleDashed, color: "#8a8f98", label: "Not enough data" },
 };
 
@@ -34,6 +36,15 @@ function Verdict({ v }: { v?: string }) {
 function Measure({ e, onDone }: { e: any; onDone: () => void }) {
   const [run, setRun] = useState("");
   const [busy, setBusy] = useState(false);
+  if ((e.metric || "").startsWith("Google")) {
+    return (
+      <Button size="sm" variant="outline" disabled={busy} onClick={async () => {
+        setBusy(true);
+        try { const r = await api.measureExperiment(e.id, ""); toast.success(`Measured: ${r.verdict}`); onDone(); }
+        catch (err) { toast.error((err as Error).message); } finally { setBusy(false); }
+      }}>{busy && <Loader2 className="animate-spin" />}Measure in Search Console</Button>
+    );
+  }
   if (!e.later_runs?.length) return <p className="text-muted-foreground text-xs">Run a visibility scan after the change, then measure it here.</p>;
   return (
     <div className="flex items-center gap-2">
@@ -56,11 +67,14 @@ export default function ExperimentsPage() {
   const [name, setName] = useState("");
   const [hyp, setHyp] = useState("");
   const [urls, setUrls] = useState("");
+  const [metric, setMetric] = useState("Brand mention rate");
+  const [changed, setChanged] = useState(new Date().toISOString().slice(0, 10));
 
   async function create() {
     try {
-      await api.createExperiment({ name, hypothesis: hyp || null, urls: urls.split(/\s+/).filter(Boolean), metric: "Brand mention rate" });
-      toast.success("Experiment started; the latest visibility scan is its baseline");
+      const google = metric.startsWith("Google");
+      await api.createExperiment({ name, hypothesis: hyp || null, urls: urls.split(/\s+/).filter(Boolean), metric, changed: google ? changed : null });
+      toast.success(google ? "Experiment started; measure it in Search Console 2-4 weeks after the change" : "Experiment started; the latest visibility scan is its baseline");
       setOpen(false); setName(""); setHyp(""); setUrls("");
       exps.refresh();
     } catch (e) { toast.error((e as Error).message); }
@@ -84,6 +98,7 @@ export default function ExperimentsPage() {
                     <Verdict v={e.verdict} />
                   </CardTitle>
                   {e.hypothesis && <CardDescription>{e.hypothesis}</CardDescription>}
+                  {e.explain && <CardDescription>{e.explain}</CardDescription>}
                 </CardHeader>
                 <CardContent className="flex flex-col gap-4 text-sm">
                   <dl className="grid grid-cols-[8rem_1fr] gap-y-1.5">
@@ -120,8 +135,22 @@ export default function ExperimentsPage() {
             <div className="grid gap-2"><Label htmlFor="n">Name</Label><Input id="n" value={name} onChange={(e) => setName(e.target.value)} placeholder="Add FAQ schema to service pages" /></div>
             <div className="grid gap-2"><Label htmlFor="h">Hypothesis</Label><Textarea id="h" value={hyp} onChange={(e) => setHyp(e.target.value)} placeholder="Answers will mention us more for service prompts." /></div>
             <div className="grid gap-2"><Label htmlFor="u">Pages changed (one per line)</Label><Textarea id="u" value={urls} onChange={(e) => setUrls(e.target.value)} className="font-mono text-xs" /></div>
-            <p className="text-muted-foreground text-xs">The latest visibility scan becomes the baseline. Make the change, run another visibility scan, then measure.</p>
-            <Button disabled={!name.trim()} onClick={create}>Start experiment</Button>
+            <div className="grid gap-2"><Label>Measure with</Label>
+              <Select value={metric} onValueChange={setMetric}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Brand mention rate">AI answers (brand mention rate)</SelectItem>
+                  <SelectItem value="Google clicks">Google clicks and position (Search Console)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {metric.startsWith("Google") ? (
+              <>
+                <div className="grid gap-2"><Label htmlFor="c">Date the change went live</Label><Input id="c" type="date" value={changed} onChange={(e) => setChanged(e.target.value)} /></div>
+                <p className="text-muted-foreground text-xs">Compares the same number of days before and after this date for the first URL, against the rest of the site&apos;s trend.</p>
+              </>
+            ) : <p className="text-muted-foreground text-xs">The latest visibility scan becomes the baseline. Make the change, run another visibility scan, then measure.</p>}
+            <Button disabled={!name.trim() || (metric.startsWith("Google") && !urls.trim())} onClick={create}>Start experiment</Button>
           </div>
         </SheetContent>
       </Sheet>

@@ -129,7 +129,8 @@ def test_filters_branding_notes_personas(tmp_path):
 
 def test_pdf_export(tmp_path):
     import pytest
-    if not os.environ.get("GEOKIT_CHROME") and not os.path.exists("/opt/pw-browsers"):
+    from geokit.render import browser_available
+    if not browser_available():
         pytest.skip("no Chromium for Playwright")
     c = _demo_client(tmp_path)
     r = c.get("/api/export?what=pdf")

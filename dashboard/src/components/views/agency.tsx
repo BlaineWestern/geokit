@@ -120,16 +120,26 @@ export function PrTargetsView({ d }: { d: any }) {
 export function CompareView({ d }: { d: any }) {
   const rows = d.rows.filter((r: any) => r.engine === "all").concat(d.rows.filter((r: any) => r.engine !== "all"));
   const tone = d.verdict === "improved" ? "good" : d.verdict === "got worse" ? "bad" : undefined;
+  const pt = d.paired?.all;
+  const pts = (v: number) => Math.round(v * 100);
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Stat label="Result" value={d.verdict} tone={tone} />
+      <div className="grid gap-4 sm:grid-cols-4">
+        <Stat label="Result" value={d.verdict} tone={tone} hint={d.method ? "Method: " + d.method : undefined} />
+        <Stat label="Brand mention change" value={pt ? (pt.mean_change > 0 ? "+" : "") + pts(pt.mean_change) + " pts" : "–"}
+          hint={pt ? "95% range " + pts(pt.ci95[0]) + " to " + pts(pt.ci95[1]) + " pts · p = " + pt.p_value + " · n = " + pt.prompts + " prompts" : "Needs 2+ prompts in both scans"} />
         <Stat label="Baseline" value={d.baseline.ran_at?.slice(0, 10)} />
         <Stat label="Test" value={d.test.ran_at?.slice(0, 10)} hint={d.prompt_set_matches ? "Same prompts" : "Prompt sets differ: compare with care"} />
       </div>
+      {pt && (
+        <p className="text-muted-foreground -mt-2 text-sm">
+          {pt.improved_prompts} prompts improved, {pt.worse_prompts} got worse.
+          {pt.min_detectable_change != null && " With " + pt.prompts + " prompts, changes smaller than about " + pts(pt.min_detectable_change) + " pts can't be told apart from noise."}
+        </p>
+      )}
       <Section title="Before and after" description={d.note}>
         <Table>
-          <TableHeader><TableRow><TableHead>Engine</TableHead><TableHead>Brand</TableHead><TableHead className="text-right">Mentioned</TableHead><TableHead className="text-right">Cited</TableHead><TableHead className="text-right">p (mention)</TableHead><TableHead /></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead>Engine</TableHead><TableHead>Brand</TableHead><TableHead className="text-right">Mentioned</TableHead><TableHead className="text-right">Cited</TableHead><TableHead className="text-right">p (mention)</TableHead><TableHead className="text-right">q</TableHead><TableHead /></TableRow></TableHeader>
           <TableBody>
             {rows.map((r: any) => (
               <TableRow key={r.engine + r.name} className={r.is_brand ? "bg-muted/50" : ""}>
@@ -138,6 +148,7 @@ export function CompareView({ d }: { d: any }) {
                 <TableCell className="text-right tabular-nums">{pct(r.mention_rate[0])} → {pct(r.mention_rate[1])}</TableCell>
                 <TableCell className="text-right tabular-nums">{pct(r.citation_rate[0])} → {pct(r.citation_rate[1])}</TableCell>
                 <TableCell className="text-right tabular-nums">{r.mention_test?.p_value ?? "–"}</TableCell>
+                <TableCell className="text-right tabular-nums">{r.q_value ?? "–"}</TableCell>
                 <TableCell>{r.significant && <Badge>significant</Badge>}</TableCell>
               </TableRow>
             ))}

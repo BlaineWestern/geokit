@@ -15,9 +15,13 @@ ROOT = os.path.dirname(HERE)
 FIX = os.path.join(HERE, "fixtures")
 _LINUX_CHROME = "/opt/pw-browsers/chromium-1243/chrome-linux64/chrome"
 CHROME = os.environ.get("GEOKIT_CHROME") or (_LINUX_CHROME if os.path.exists(_LINUX_CHROME) else "")
+if not CHROME:
+    from geokit.render import browser_kw
+    CHROME = browser_kw().get("executable_path", "")
 try:
     import playwright  # noqa: F401
-    HAS_PW = True
+    from geokit.render import browser_available
+    HAS_PW = bool(CHROME) or browser_available()
 except ImportError:
     HAS_PW = False
 
@@ -94,7 +98,7 @@ def test_redirects(site, tmp_path):
     assert res["passed"] == 1
 
 
-@pytest.mark.skipif(not HAS_PW, reason="Playwright not installed")
+@pytest.mark.skipif(not HAS_PW, reason="Playwright or a Chromium browser not installed")
 def test_render(site, monkeypatch):
     if CHROME:
         monkeypatch.setenv("GEOKIT_CHROME", CHROME)
