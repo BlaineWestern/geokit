@@ -355,3 +355,15 @@ def test_window_fixed_background_repeats_down_the_page(store, tmp_path):
                          "data:image/png;base64," + base64.b64encode(png).decode())
         b.close()
     assert px[0] >= 3000 and px[1][0] > 200 and px[1][1] < 50, px
+
+
+
+def test_failed_screenshots_are_listed(store, tmp_path, monkeypatch):
+    pytest.importorskip("playwright.sync_api")
+    srv, url = _site({"/": "<html><head><title>A</title></head><body>a page</body></html>"})
+    Http().get(url + "/")
+    srv.shutdown()
+    monkeypatch.setattr(captures, "WAIT_IMAGES_JS", "() => { throw new Error('broken on purpose') }")
+    r = captures.export(store, "127.0.0.1", tmp_path / "e", screenshots=True)
+    m = json.loads((tmp_path / "e" / "screens" / "modes.json").read_text())
+    assert r["screenshots_failed"] == ["127.0.0.1/"] and "broken on purpose" in m["127.0.0.1/"]["why"]

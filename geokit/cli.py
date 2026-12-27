@@ -695,6 +695,9 @@ def _site_snapshot(args):
         r = captures.export(st, args.host, args.out, args.at, screenshots=args.screenshots, live_assets=args.live_assets,
                             scripts=not args.no_scripts)
         print(f"{r['pages']} pages, {r['screenshots']} screenshots → {r['dir']}/index.html")
+        if r.get("screenshots_failed"):
+            print(f"{len(r['screenshots_failed'])} screenshots failed (reasons in screens/modes.json): "
+                  + ", ".join(r["screenshots_failed"][:10]))
     elif args.scmd == "diff":
         d = st.diff(args.host, args.before, args.after)
         s = d["summary"]

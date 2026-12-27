@@ -654,7 +654,10 @@ def export(store: Store, host: str, out_dir: str | Path, at: str | None = None, 
         + rows + "</table>", "utf-8")
     manifest = {**snap, "files": names, "screenshots": shots, "screenshot_parts": parts}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
+    failed = [k for k, m in (json.loads((out / "screens" / "modes.json").read_text()).items()
+                             if screenshots and (out / "screens" / "modes.json").exists() else []) if m.get("mode") == "failed"]
     return {"dir": str(out), "pages": s["pages"], "screenshots": len(shots), "at": snap["at"],
+            "screenshots_failed": failed,
             "assets": sum(1 for v in files.values() if v)}
 
 
@@ -759,11 +762,20 @@ FIXED_BG_JS = """() => { const out = [];
     document.head.appendChild(st); }
   return out.length; }"""
 
-TILE_BG_JS = """(png) => { document.getElementById('gk-bg-only').remove();
+TILE_BG_JS = """async (png) => { document.getElementById('gk-bg-only').remove();
   const els = [...document.querySelectorAll('[data-gk-bg]')], first = els[0], c = getComputedStyle(first);
+  // canvases and gradients: every other repeat flipped, so edges meet edges and no seam shows; a photo
+  // would show upside down, so photos repeat as they are
+  const photo = els.some(e => e.querySelector('img,video,picture') || e.matches('img,video') ||
+    [e, ...e.querySelectorAll('*')].some(x => /url\\(/.test(getComputedStyle(x).backgroundImage)));
+  let tile = png, th = innerHeight;
+  if (!photo) { const i = new Image(); i.src = png; await i.decode();
+    const cv = document.createElement('canvas'); cv.width = i.width; cv.height = i.height * 2;
+    const g = cv.getContext('2d'); g.drawImage(i, 0, 0); g.translate(0, i.height * 2); g.scale(1, -1);
+    g.drawImage(i, 0, 0); tile = cv.toDataURL('image/png'); th = innerHeight * 2; }
   const d = document.createElement('div');
-  d.style.cssText = 'position:absolute;left:0;top:0;width:100%;pointer-events:none;background:url(' + png +
-    ') repeat-y 0 0 / 100% ' + innerHeight + 'px;z-index:' + (c.zIndex === 'auto' ? '0' : c.zIndex) +
+  d.style.cssText = 'position:absolute;left:0;top:0;width:100%;pointer-events:none;background:url(' + tile +
+    ') repeat-y 0 0 / 100% ' + th + 'px;z-index:' + (c.zIndex === 'auto' ? '0' : c.zIndex) +
     ';height:' + document.documentElement.scrollHeight + 'px';
   first.parentElement.insertBefore(d, first);
   if (getComputedStyle(document.body).position === 'static') document.body.style.position = 'relative';
@@ -905,12 +917,15 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
             name = f"screens/{i:04d}.png"
             raw_html = store.body(p["sha"], p["content_type"])
             why = "turned off" if not scripts else _scripts_missing(store, raw_html, p["url"])
+            errors = []
             tries = [False] if why else [True, False]
             for replay in tries:
                 try:
                     page, ctx, files, (hidden, missing) = draw(p, raw_html, replay)
                 except Exception as e:  # noqa: BLE001 - fall back, or skip this page; one bad page shouldn't stop the rest
-                    why = why or f"replay failed: {str(e).splitlines()[0][:160]}"
+                    msg = (str(e).splitlines() or [type(e).__name__])[0][:160]
+                    errors.append(("with scripts: " if replay else "script-free: ") + msg)
+                    why = why or f"replay failed: {msg}"
                     continue
                 try:
                     for y, h, part in files:
@@ -923,10 +938,13 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                     modes[p["key"]] = {"mode": "scripts" if replay else "static", "hidden_words": hidden, "missing_images": missing,
                                        **({} if replay else {"why_not_scripts": why})}
                     break
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
                     parts.pop(p["key"], None)
+                    errors.append(("with scripts: " if replay else "script-free: ") + str(e).splitlines()[0][:160])
                 finally:
                     ctx.close()
+            if p["key"] not in shots:                   # never silently missing: say which page and why
+                modes[p["key"]] = {"mode": "failed", "why": "; ".join(errors) or "unknown"}
         b.close()
     if parts:
         (out / "screens" / "parts.json").write_text(json.dumps(parts, indent=1))
