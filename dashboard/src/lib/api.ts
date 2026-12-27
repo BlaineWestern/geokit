@@ -1,3 +1,5 @@
+import type { Draft, ObjectivesView } from "@/lib/objectives";
+
 // Talks to the geokit API. In production the dashboard is served by `geokit serve`
 // on the same origin; in `npm run dev` set NEXT_PUBLIC_API_URL=http://127.0.0.1:8000.
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "";
@@ -5,7 +7,7 @@ export const API = process.env.NEXT_PUBLIC_API_URL ?? "";
 export type Kind = "audit" | "ai_access" | "entity" | "content" | "visibility" | "accuracy" | "logs"
   | "checklist" | "gsc" | "pr_targets" | "compare" | "referrals" | "cwv" | "render" | "redirects" | "social"
   | "search_console" | "opportunities" | "brief" | "impact" | "rewrite_plan"
-  | "magpie" | "prompt_strategy" | "persona_content" | "coverage" | "briefing";
+  | "magpie" | "prompt_strategy" | "persona_content" | "coverage" | "briefing" | "objectives";
 
 export const KIND_LABEL: Record<string, string> = {
   checklist: "GEO checklist",
@@ -34,6 +36,7 @@ export const KIND_LABEL: Record<string, string> = {
   persona_content: "Persona content",
   coverage: "PR coverage",
   briefing: "Briefing",
+  objectives: "Objectives",
 };
 
 export type RunSummary = {
@@ -92,6 +95,13 @@ export const api = {
   },
   setIssueState: (id: string, patch: { status?: string; owner?: string }) =>
     req(`/api/issue-state`, { method: "PUT", body: JSON.stringify({ id, ...patch }) }),
+  fixPrompt: (body: { ids?: string[]; run?: string | null; project?: string }) =>
+    req<{ prompt: string; included: number; left_out: number; not_code: number }>(`/api/fix-prompt`, { method: "POST", body: JSON.stringify(body) }),
+  audiences: () => req<Audiences>(`/api/audiences${currentProject() ? `?project=${encodeURIComponent(currentProject())}` : ""}`),
+  objectives: (config: string) => req<ObjectivesView>(`/api/objectives?config=${encodeURIComponent(config)}`),
+  saveObjectives: (config: string, objectives: Draft[]) =>
+    req(`/api/configs/${encodeURIComponent(config)}/objectives`, { method: "POST", body: JSON.stringify({ objectives }) }),
+  job: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}`),
   answers: (q: string) => req<any>(`/api/answers${q ? `?${q}` : ""}`), // eslint-disable-line @typescript-eslint/no-explicit-any
   answer: (run: string, i: number) => req<any>(`/api/answers/${encodeURIComponent(run)}/${i}`), // eslint-disable-line @typescript-eslint/no-explicit-any
   evidence: (p: Record<string, string | undefined | null>) => {
@@ -137,6 +147,15 @@ export const api = {
   search: () => req<any>(`/api/search`), // eslint-disable-line @typescript-eslint/no-explicit-any
 };
 
+export const mediaUrl = (media: string, name: string) => `${API}/api/agent-media/${media}/${name}`;
+
+export type Audience = {
+  id: string; name: string; what: string; value: number | null; unit: string; metric: string | null;
+  status: "good" | "warn" | "bad" | "unknown"; facts: { label: string; value: string; status: string }[];
+  fix: string | null; needs: Kind | null; runs: string[];
+};
+export type Audiences = { groups: Audience[]; headline: string };
+
 export const googleLoginUrl = () => `${API}/api/google/login`;
 
 export type GoogleStatus = {
@@ -177,7 +196,7 @@ export const MODULE_LABEL: Record<string, string> = {
   audit: "Technical", ai_access: "AI access", entity: "Entity", content: "On-page", accuracy: "Accuracy",
   render: "JS render", cwv: "Web Vitals", redirects: "Redirects", checklist: "GEO checklist", social: "Social previews",
   search: "Google Search", page: "Page score",
-  agents: "AI agents",
+  agents: "AI agents", magpie: "AI agents",
 };
 
 export function when(iso?: string | null) {

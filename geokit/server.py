@@ -37,9 +37,12 @@ FILE_KINDS = ["gsc", "referrals", "redirects", "logs", "coverage"]       # CSV p
 RUN_KINDS = ["pr_targets", "compare"]                # built from saved visibility runs
 GOOGLE_KINDS = ["search_console", "ga4", "opportunities", "brief", "impact", "plan"]   # live Google data
 SAVE_AS = {"ga4": "referrals", "plan": "rewrite_plan"}   # job kind -> saved result kind
+OBJECTIVE_KINDS = ["objectives"]                     # a brand config: tests what its objectives need, then judges them
 DATA_KINDS = ["briefing"]                            # built from everything saved so far
-KINDS = URL_KINDS + CONFIG_KINDS + SITE_CONFIG_KINDS + FILE_KINDS + RUN_KINDS + DATA_KINDS + GOOGLE_KINDS
+KINDS = URL_KINDS + CONFIG_KINDS + SITE_CONFIG_KINDS + FILE_KINDS + RUN_KINDS + DATA_KINDS + GOOGLE_KINDS + OBJECTIVE_KINDS
 SAFE_NAME = re.compile(r"^[\w.-]+$")
+MEDIA_ID = re.compile(r"^[0-9a-f]{12}\Z")
+MEDIA_NAME = re.compile(r"^t\d{3,6}(-\d{2,4})?\.(jpg|webm)\Z")
 
 
 class JobRequest(BaseModel):
@@ -73,6 +76,9 @@ class JobRequest(BaseModel):
     top: int = 5
     agent: str = "explorer"            # magpie: explorer (free) or claude (paid)
     user_agents: list[str] | None = None   # magpie: browser, ChatGPT-User, Claude-User, Perplexity-User
+    live: bool = False                 # magpie: click through the site in a real browser and record it
+    repeats: int = 1                   # magpie: tries per task
+    paid: bool = False                 # objectives: also ask the AI models, through paid APIs
     tier: str = "light"                # prompt_strategy: light or in-depth
     autocomplete: bool = False         # prompt_strategy
 
@@ -100,6 +106,16 @@ class ExportBody(BaseModel):
 
 class TopicsBody(BaseModel):
     topics: list[str]
+
+
+class FixPromptBody(BaseModel):
+    ids: list[str] | None = None       # issue ids; default all open issues
+    run: str | None = None
+    project: str | None = None
+
+
+class ObjectivesBody(BaseModel):
+    objectives: list[dict]
 
 
 class ConfigBody(BaseModel):
@@ -211,6 +227,8 @@ def headline(d: dict, k: str) -> dict:
         return {"target": d.get("site"), "metric": "Answer score", "value": s.get("avg_score"), "unit": "/100"}
     if k == "coverage":
         return {"target": d.get("brand"), "metric": "Followed links", "value": s.get("followed_links"), "unit": f"/{d.get('checked')}"}
+    if k == "objectives":
+        return {"target": d.get("brand"), "metric": "Objectives met", "value": s.get("met"), "unit": f"/{s.get('objectives')}"}
     if k == "briefing":
         return {"target": d.get("date"), "metric": (d.get("headline") or [""])[0][:60], "value": None, "unit": ""}
     return {"target": None, "metric": None, "value": None, "unit": ""}
@@ -228,6 +246,7 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
     from . import captures as capmod
     import os as _os
     import shutil as _shutil
+    media_dir = data / "agent-media"
     cap_db = data / "captures.db"
     cap_cfg = data / "capture.json"
 
@@ -264,9 +283,9 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             raise HTTPException(400, "Bad run id")
         return runs_dir / f"{run_id}.json"
 
-    def save_run(kind: str, result: dict) -> str:
+    def save_run(kind: str, result: dict, run_id: str | None = None) -> str:
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        run_id = f"{stamp}-{kind}-{uuid.uuid4().hex[:6]}"
+        run_id = run_id or f"{stamp}-{kind}-{uuid.uuid4().hex[:6]}"
         result = {**result, "_meta": {"id": run_id, "kind": kind, "created": dt.datetime.now().isoformat(timespec="seconds")}}
         run_path(run_id).write_text(json.dumps(result, default=str))
         return run_id
@@ -348,13 +367,16 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                         jobs[job_id].update(status="done", finished=dt.datetime.now().isoformat(timespec="seconds"))
                     return
             elif req.kind == "magpie":
-                from . import magpie, visibility
+                from . import magpie, objectives, visibility
                 cfg = visibility.load_config(str(cfg_path(req.config or "")))
-                tasks = cfg.get("agent_tasks") or []
+                tasks = objectives.agent_tasks(cfg)
                 if not tasks:
-                    raise ValueError("Add agent_tasks to the config (Brands & prompts › Agent tasks)")
-                res = magpie.run(req.url, tasks, req.agent, req.user_agents or ["browser"],
+                    raise ValueError("Add agent_tasks to the config (Brands & prompts › YAML), or an objective with a task")
+                media = uuid.uuid4().hex[:12] if req.live else None
+                res = magpie.run(req.url, tasks, req.agent, req.user_agents or ["browser"], repeats=req.repeats, live=req.live,
+                                 media_dir=str(media_dir / media) if media else None,
                                  progress=lambda ua, g, ok: log(ua, g[:70], "done" if ok else "failed"))
+                res["media"] = media
             elif req.kind == "prompt_strategy":
                 from . import prompts as pmod
                 res = pmod.run(str(cfg_path(req.config or "")), req.url, req.tier, None, req.autocomplete, req.judge,
@@ -365,6 +387,11 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                 pages = persona_content.fetch_pages(req.url, min(req.max_pages, 80), progress=lambda n, u, st: log(n, st, u))
                 res = persona_content.build(cfg, pages, recent_visibility(3), req.judge)
                 res["site"] = req.url
+            elif req.kind == "objectives":
+                run_id = run_objectives(req, log)
+                with lock:
+                    jobs[job_id].update(status="done", run_id=run_id, finished=dt.datetime.now().isoformat(timespec="seconds"))
+                return
             elif req.kind == "briefing":
                 from . import briefing
                 res = briefing.build(briefing.load_runs(runs_dir))
@@ -392,6 +419,28 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                 jobs[job_id].update(status="failed", error=f"{type(e).__name__}: {e}",
                                     trace=traceback.format_exc()[-2000:])
 
+
+    # ---------- objectives ----------
+    def only_brand() -> bool:
+        return len(list(cfg_dir.glob("*.y*ml"))) == 1
+
+    def run_objectives(req: JobRequest, log) -> str:
+        """Test a brand's objectives. Each scan it needs runs as its own job, so its result is saved and listed like any other."""
+        from . import objectives, visibility
+        cfg = visibility.load_config(str(cfg_path(req.config or "")))
+        url = req.url or objectives.site_of(cfg)
+
+        def scan(kind: str):
+            if kind not in CONFIG_KINDS and not url:
+                raise ValueError("Add the site's address to the brand: a domains: entry, or site:")
+            sub = JobRequest(**{**req.model_dump(), "kind": kind, "url": url})
+            sid = uuid.uuid4().hex[:10]
+            with lock:
+                jobs[sid] = new_job(sid, sub)
+            execute(sid, sub)
+            if jobs[sid]["status"] == "failed":
+                raise RuntimeError(jobs[sid]["error"])
+        return objectives.test_all(cfg, runs, scan, lambda d, rid: save_run("objectives", d, rid), req.paid, only_brand(), log)
 
     # ---------- live Google data ----------
     from . import google as gmod
@@ -532,8 +581,24 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
     def delete_run(run_id: str):
         p = run_path(run_id)
         if p.exists():
+            try:
+                media = json.loads(p.read_text()).get("media")
+            except (json.JSONDecodeError, AttributeError):
+                media = None
             p.unlink()
+            if isinstance(media, str) and MEDIA_ID.match(media):     # its videos and screenshots go with it
+                _shutil.rmtree(media_dir / media, ignore_errors=True)
         return {"deleted": run_id}
+
+    @app.get("/api/agent-media/{media}/{name}")
+    def agent_media(media: str, name: str):
+        """A screenshot or video from a live browser agent test."""
+        if not MEDIA_ID.match(media) or not MEDIA_NAME.match(name):
+            raise HTTPException(400, "Bad file name")
+        f = media_dir / media / name
+        if not f.is_file():
+            raise HTTPException(404, "That recording isn't here. Results imported from the command line come without one.")
+        return FileResponse(f, media_type="video/webm" if name.endswith(".webm") else "image/jpeg")
 
     @app.post("/api/import")
     def import_run(body: dict):
@@ -547,6 +612,11 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
     def start_job(req: JobRequest):
         return launch(req)
 
+    def new_job(job_id: str, req: JobRequest) -> dict:
+        target = req.url or req.config or req.label or req.site or ", ".join(req.run_ids or []) or req.kind
+        return {"id": job_id, "kind": req.kind, "target": target, "status": "running",
+                "started": dt.datetime.now().isoformat(timespec="seconds"), "log": []}
+
     def launch(req: JobRequest) -> dict:
         if req.kind not in KINDS:
             raise HTTPException(400, f"kind must be one of {KINDS}")
@@ -555,6 +625,13 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                 raise HTTPException(400, "Pick a config")
         elif req.kind in DATA_KINDS:
             pass
+        elif req.kind in OBJECTIVE_KINDS:
+            if not cfg_path(req.config or "").exists():
+                raise HTTPException(400, "Pick a brand")
+            if req.url and not req.url.startswith(("http://", "https://")):
+                raise HTTPException(400, "Enter a full URL starting with https://")
+            if not 1 <= req.repeats <= 10:
+                raise HTTPException(400, "Tries per task must be between 1 and 10")
         elif req.kind in SITE_CONFIG_KINDS:
             if not cfg_path(req.config or "").exists():
                 raise HTTPException(400, "Pick a config")
@@ -562,6 +639,8 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
                 raise HTTPException(400, "Enter a full URL starting with https://")
             if req.agent not in ("explorer", "claude"):
                 raise HTTPException(400, "agent must be explorer or claude")
+            if not 1 <= req.repeats <= 10:
+                raise HTTPException(400, "Tries per task must be between 1 and 10")
         elif req.kind in FILE_KINDS:
             if req.kind == "coverage" and not cfg_path(req.config or "").exists():
                 raise HTTPException(400, "Pick the brand config")
@@ -597,8 +676,7 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             raise HTTPException(400, "Enter a full URL starting with https://")
         job_id = uuid.uuid4().hex[:10]
         with lock:
-            jobs[job_id] = {"id": job_id, "kind": req.kind, "target": req.url or req.config or req.label or req.site or (", ".join(req.run_ids or []) or req.kind), "status": "running",
-                            "started": dt.datetime.now().isoformat(timespec="seconds"), "log": []}
+            jobs[job_id] = new_job(job_id, req)
         threading.Thread(target=execute, args=(job_id, req), daemon=True).start()
         return jobs[job_id]
 
@@ -974,6 +1052,30 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             i["owner"] = st.get(i["id"], {}).get("owner")
         return res
 
+    @app.post("/api/fix-prompt")
+    def fix_prompt(body: FixPromptBody):
+        """Instructions for a coding agent, from the open issues or the ones picked."""
+        from . import fixprompt
+        iss = list_issues(run=body.run, project=body.project)["issues"]
+        if body.ids is not None:
+            iss = [i for i in iss if i["id"] in set(body.ids)]
+        targets = sorted({insights.host(i["target"]) for i in iss if i.get("target")})
+        return fixprompt.build(iss, targets[0] if len(targets) == 1 else None)
+
+    @app.get("/api/audiences")
+    def audiences_view(project: str | None = None):
+        """How crawlers, answer engines and task agents each get on, from the latest scans."""
+        from . import audiences
+        match = project_match(project)
+        metas = [m for m in runs.metas() if m["kind"] in ("ai_access", "visibility", "accuracy", "magpie") and (not match or match(m))]
+        if not match:       # with no project picked, don't mix sites: use the one scanned last
+            site = next((insights.host(m["target"]) for m in metas if m["kind"] in ("magpie", "ai_access")), None)
+            metas = [m for m in metas if m["kind"] in ("visibility", "accuracy") or insights.host(m["target"]) == site]
+        latest: dict = {}
+        for m in metas:
+            if m["kind"] not in latest:
+                latest[m["kind"]] = {**runs.load(m["id"]), "_meta": m}
+        return audiences.build(latest)
 
     @app.put("/api/issue-state")
     def set_issue_state(body: IssueState):
@@ -1064,6 +1166,43 @@ def create_app(data_dir: str | Path = "geokit-data", scheduler_thread: bool = Tr
             cfg.pop("topics", None)
         p.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
         return {"topics": topics}
+
+    @app.get("/api/objectives")
+    def objectives_view(config: str):
+        """A brand's objectives, each judged on the newest scans, and what testing them again would take."""
+        from . import objectives, visibility
+        p = cfg_path(config)
+        if not p.exists():
+            raise HTTPException(404, "Config not found")
+        try:
+            cfg = visibility.load_config(str(p))
+            tags = sorted({str(t) for q in cfg["prompts"] for t in q.get("tags") or []})
+            return {"config": config, **objectives.evaluate(cfg, runs, only_brand()), "plan": objectives.plan(cfg),
+                    "suggestions": objectives.suggest(cfg), "areas": objectives.AREAS,
+                    "types": [{"type": k, **v} for k, v in objectives.TYPES.items()],
+                    "options": {"tag": tags, "prompt": [q["text"] for q in cfg["prompts"]],
+                                "competitor": [c["name"] for c in cfg["competitors"]],
+                                "task": [t["goal"] for t in objectives.agent_tasks(cfg)]}}
+        except (yaml.YAMLError, KeyError, TypeError, AttributeError) as e:
+            raise HTTPException(400, f"This brand's config has a mistake in it: {type(e).__name__} {e}") from e
+
+    @app.post("/api/configs/{name}/objectives")
+    def set_objectives(name: str, body: ObjectivesBody):
+        """Replace the config's objectives. Rewrites the YAML (comments are not kept)."""
+        from . import objectives
+        p = cfg_path(name)
+        if not p.exists():
+            raise HTTPException(404, "Config not found")
+        cfg = yaml.safe_load(p.read_text()) or {}
+        rows, problems = objectives.clean(body.objectives[:100], cfg)
+        if problems:
+            raise HTTPException(400, ". ".join(problems))
+        if rows:
+            cfg["objectives"] = rows
+        else:
+            cfg.pop("objectives", None)
+        p.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
+        return {"objectives": rows}
 
     @app.post("/api/configs/{name}/prompts")
     def edit_prompts(name: str, body: PromptEdit):

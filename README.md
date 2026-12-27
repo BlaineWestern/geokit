@@ -103,7 +103,7 @@ Each item matches a Propellernet GEO service or Lab tool.
 
 | Command | Matches | What it does |
 | --- | --- | --- |
-| `geokit agents tasks.yaml --site URL --as browser,ChatGPT-User,Claude-User` | Magpie | Agents try each goal (find a fact, book, enquire). Explorer agent is free; `--agent claude` lets Claude browse with tools, and its answer is checked against `expect`. Forms are filled as a dry run, never sent. Also checks robots.txt for user-triggered bots, onclick divs, unlabelled fields, JS-only pages. |
+| `geokit agents tasks.yaml --site URL --as browser,ChatGPT-User,Claude-User` | Magpie | Agents try each goal (find a fact, book, enquire). Explorer agent is free; `--agent claude` lets Claude browse with tools, and its answer is checked against `expect`. Forms are filled as a dry run, never sent. Also checks robots.txt for user-triggered bots, onclick divs, unlabelled fields, JS-only pages. See [Agent testing](#agent-testing). |
 | `geokit prompts brand.yaml --site URL --tier light\|in-depth [--gsc q.csv] [--autocomplete] [--claude] [--yaml]` | Prompt Strategy, AnswerThePublic | 25 or 100 prompts, mixed by intent (discovery, comparison, problem, brand), from site topics, question headings, Search Console, Google autocomplete and personas. |
 | `geokit persona-content brand.yaml URL [--visibility runs...] [--claude]` | AI Persona-Led Content | For each persona's prompt, the page that answers it (BM25), a 0 to 100 answer score, the fixes, and pages AI already cites. `--claude` drafts missing answers. |
 | `geokit coverage urls.csv brand.yaml [--visibility runs...]` | CoverageBook | Live check of each coverage URL: brand mentioned, link followed/nofollow/sponsored/none, date, and whether AI answers cite that publication. |
@@ -112,6 +112,63 @@ Each item matches a Propellernet GEO service or Lab tool.
 Set `topics:` in a brand config (what you sell, in customers' words) to steer the prompt builder; without it, topics come from page titles and headings, skipping navigation headings. Agent find tasks without `expect:` can only pass as "likely" (the page's title, headings and text cover the task) and are not counted in the score; add `expect:` to confirm the answer. If `topics:` is set, only those topics are used.
 
 Every issue now carries `effort` (low, medium, high) and `impact`; Fix first is ranked by impact for the effort (the AI Readiness Audit's ranked fixes). Add `agent_tasks:` to a brand config to run agent tests from the dashboard.
+
+## Objectives
+
+Say what your site and wider web presence should do, and geokit tests whether they do it. Set them on the Objectives page, or in the brand config:
+
+```yaml
+objectives:
+  - name: Funders can see who we've worked with
+    tests:
+      - {type: task, goal: Find past clients, expect: [Example Trust]}
+  - name: AI assistants recommend us for charity websites
+    area: web
+    tests:
+      - {type: mentioned, tag: charity websites, min: 50}
+      - {type: beats, competitor: Rival Studio}
+  - name: Our partner's directory links to us
+    area: web
+    tests:
+      - {type: page, url: "https://www.example.org/directory", links: true}
+```
+
+```bash
+geokit objectives brand.yaml                  # where each one stands, from scans you already have
+geokit objectives brand.yaml --test           # run the free scans they need first
+geokit objectives brand.yaml --test --paid    # also ask the AI models, with your API keys
+```
+
+| Test | Checks | Needs |
+|---|---|---|
+| `task` | An AI agent can find or do something on the site | free |
+| `page` | Any page, yours or not, contains words or links to you | free |
+| `crawlers` | The crawlers behind AI search can open the site: they fetch the start page, and robots.txt is checked for up to 211 pages. Training crawlers aren't counted | free |
+| `score` | AI access, technical health, GEO checklist or social previews reach a score | free |
+| `mentioned`, `cited`, `beats`, `known_for` | AI answers name you, link to you, name you more than a competitor, or connect you with a theme | paid AI calls |
+| `accurate` | What AI says about you is right | paid AI calls |
+| `google_position`, `google_clicks`, `ai_visits` | Search Console and GA4 numbers | a Google pull |
+
+An objective is met when all its tests are, and partly met when some are. The brand needs `prompts:` only for the AI answer tests. A test that hasn't been run says Not tested, and never counts as a pass or a fail. Paid scans never run unless you ask for them, and the weekly test is always free. Each result links to the scan behind it.
+
+## Agent testing
+
+```bash
+pip install -e ".[browser]" && playwright install chromium   # once, for --browser
+geokit agents tasks.yaml --site https://www.example.org --browser --repeats 3 -o out/agents.json
+geokit fix-prompt out/*.json -o fixes.md
+```
+
+- **Two ways to visit.** By default the agent reads the page's HTML: fast, and close to how most assistants fetch pages. `--browser` opens a real browser that runs scripts, opens menus, dismisses cookie banners and fills in forms. It saves a screenshot of each step and a video of each try.
+- **Nothing is sent.** The browser presses the submit button to see whether the form would go, and geokit stops the request before it leaves. It also stops every other request that could change something (POST and similar), anything carrying a typed value, and WebSockets. A site that relies on such requests to show content may look emptier than it is.
+- **Results.** Done (confirmed), Likely (words match, check by hand), Failed, Blocked (the site turned the agent away) and Inconclusive (the test itself broke, so it isn't scored). With `--repeats`, the result is the majority of the tries, and a task that only sometimes works is flagged.
+- **Causes.** Each failure gets the most likely cause, such as a login wall, a bot check, a field with no label or a missing fact, and a fix for it.
+- **New standards.** Markdown versions of pages, content signals, WebMCP, agent cards and similar: most of what Cloudflare's Agent Readiness scan covers. They are listed but not scored, because few agents use them yet.
+- **Fix prompt.** `geokit fix-prompt`, or Copy fix prompt on the Issues page, turns the open issues into instructions for a coding agent such as Claude Code or Cursor. Text from the scanned site is marked as evidence, not instructions.
+- **Proof.** The browser scrolls to the answer and outlines it, so the last screenshot shows why a task passed. It also checks whether the home page scrolls sideways at common screen widths.
+- **Three kinds of AI visitor.** The Overview page shows how crawlers, answer engines and task agents each get on, and what to do next for each.
+
+`--agent claude` works with both ways of visiting and uses paid API calls: one conversation per task, per try, per user agent. The dashboard keeps screenshots and videos in `<data dir>/agent-media`, and deletes them with the scan.
 
 ## Captures and snapshots
 

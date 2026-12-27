@@ -16,7 +16,7 @@ from urllib.parse import quote
 from urllib.robotparser import RobotFileParser
 
 from .bots import AI_BOTS
-from .http import Http, origin
+from .http import Http, origin, same_site
 from .page import parse, find_nodes
 
 CHALLENGE_RE = re.compile(
@@ -189,10 +189,14 @@ def run(url: str, check_common_crawl: bool = True) -> dict:
     robots_text = rf.text if rf.ok else ""
     home = http.browser_get(url)
     home_sig = parse(home.final_url, home.text or "")
-    sample = [url] + [u for u in home_sig.internal_links[:10]]
+    from .audit import load_sitemap_urls
+    listed = [u for u in load_sitemap_urls(http, home.final_url or url, robots_text)[1] if same_site(u, url)]
+    # Pages the home page doesn't link to matter too. Only their robots.txt rules are checked, so this costs no fetches.
+    sample = list(dict.fromkeys([url, *home_sig.internal_links[:10], *listed[:200]]))
     result = {
         "url": url,
         "robots_txt_found": bool(robots_text),
+        "robots_pages": len(sample),
         "robots": robots_matrix(robots_text, sample),
         "probes": probe_bots(http, url),
         "llms_txt": llms_txt(http, site),

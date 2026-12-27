@@ -13,6 +13,7 @@ fixed issues between two scans.
 from __future__ import annotations
 
 import hashlib
+from urllib.parse import urlparse
 
 PRIORITY_RANK = {"critical": 0, "serious": 1, "warning": 2, "notice": 3}
 
@@ -141,7 +142,7 @@ EFFORT = {
     "js_dependent": "high", "fetch_failed": "medium",
 }
 CHECK_EFFORT = {
-    "AI search and user bots allowed in robots.txt": "low", "llms.txt present": "low",
+    "AI search and user bots allowed in robots.txt": "low", "llms.txt present": "low", "llms.txt is missing": "low", "llms.txt is very short": "low",
     "WebSite schema on the home page": "low", "Organization schema with sameAs": "low",
     "CDN/firewall does not block AI crawlers": "low", "sameAs profiles resolve": "low",
     "Content readable without JavaScript": "high", "Rendered vs raw HTML parity": "high",
@@ -189,14 +190,22 @@ def from_audit(d: dict) -> list[dict]:
     return out
 
 
+def _check_title(check: str, status: str, missing: bool = True) -> str:
+    if check == "llms.txt present" and status == "warn":
+        return "Optional: llms.txt is " + ("missing" if missing else "very short")
+    return ("Not met: " if status == "fail" else "Partly met: ") + check
+
+
 def from_checklist_items(items: list[dict], module: str, skip_sections=("Tracking",)) -> list[dict]:
     out = []
     for i in items:
         if i["status"] not in ("fail", "warn") or i["section"] in skip_sections:
             continue
         pr = "critical" if i["check"] in CHECK_CRITICAL and i["status"] == "fail" else CHECK_PRIORITY[i["status"]]
+        if i["check"] == "llms.txt present" and i["status"] == "warn":
+            pr = "notice"
         urls = [u for u in (i.get("detail") or "").split(", ") if u.startswith("http")]
-        out.append(_mk(module, _slug(i["check"]), ("Not met: " if i["status"] == "fail" else "Partly met: ") + i["check"], pr, urls, i.get("detail", ""),
+        out.append(_mk(module, _slug(i["check"]), _check_title(i["check"], i["status"], bool(i.get("fix"))), pr, urls, i.get("detail", ""),
                        CHECK_WHY.get(i["check"], ""), i.get("fix", ""), {"section": i["section"]}))
     return out
 
@@ -360,23 +369,58 @@ def from_brief(d: dict) -> list[dict]:
                 {"fixes": sc["fixes"]})]
 
 
+# What to do about each agent check, by the start of its name.
+AGENT_CHECK_FIX = {
+    "Home page loads": "Make the home page answer with a normal 200 page for every visitor, with no bot check.",
+    "robots.txt lets": "Allow this bot in robots.txt. It only fetches a page when a person asks their assistant about it.",
+    "llms.txt": "Optional. Publish /llms.txt: a short list of the key pages, each with one line on what it covers.",
+    "Home page forms": "Give every field a <label>, and the form a real submit button.",
+    "Links and buttons": "Use <a href> for links and <button> for actions, in place of divs and spans with click handlers.",
+    "Home page fits": "Let the wide element wrap or shrink: look for a no-wrap rule or a fixed width on it.",
+    "Main content": "Put the main content in the page's HTML, so it can be read before any script runs.",
+}
+
+
 def from_magpie(d: dict) -> list[dict]:
     out = []
     for c in d.get("site_checks", []):
         if c["status"] in ("fail", "warn"):
-            out.append(_mk("agents", _slug(c["check"]), ("Not met: " if c["status"] == "fail" else "Partly met: ") + c["check"],
-                           "serious" if c["status"] == "fail" else "warning", [d.get("site")], detail=c.get("detail", ""),
+            fix = next((f for start, f in AGENT_CHECK_FIX.items() if c["check"].startswith(start)), c.get("detail", ""))
+            out.append(_mk("agents", _slug(c["check"]), _check_title(c["check"], c["status"]),
+                           "serious" if c["status"] == "fail" else "notice" if c["check"].startswith("llms.txt") else "warning", [d.get("site")], detail=c.get("detail", ""),
                            why="AI agents act for users: if they can't read or use the site, the user goes elsewhere.",
-                           fix=c.get("detail", "")))
+                           fix=fix, evidence={"check": c["check"]}))
+    # One issue per task and cause: the same failure met by several assistants needs one fix.
+    groups: dict[tuple, list[dict]] = {}
+    hidden = {r["answer_url"]: r for r in d.get("results", []) if r["success"] and r.get("sitemap_only")}
+    for url, r in hidden.items():
+        out.append(_mk("agents", _slug("unlinked " + urlparse(url).path), "Page only found through the sitemap", "warning", [url],
+                       detail=f"The answer to “{r['goal']}” is here, but no page the agent read links to it.",
+                       why="People, and agents that follow links, won't find this page.",
+                       fix="Link to it from the home page or main menu, unless it is hidden on purpose."))
     for r in d.get("results", []):
-        if not r["success"]:
-            ua = r.get("user_agent", "browser")
-            out.append(_mk("agents", _slug(r["goal"] + ua), f"Agent couldn't: {r['goal']}" + (f" (as {ua})" if ua != "browser" else ""),
-                           "serious" if r.get("type") == "action" else "warning",
-                           [s["url"] for s in r.get("steps", []) if s.get("url")][-3:], detail=r.get("reason") or "",
-                           why="Assistants increasingly complete tasks for users. A task they can't finish is a lost lead.",
-                           fix="Fix what blocked the agent (see the reason and steps), then re-run the task.",
-                           evidence={"steps": r.get("steps", [])[:15]}))
+        verdict = r.get("verdict") or ("done" if r["success"] else "failed")     # results saved before verdicts existed
+        if verdict == "inconclusive" or (r["success"] and not r.get("flaky")):
+            continue
+        groups.setdefault((r["goal"], r["success"], verdict == "blocked", r.get("cause")), []).append(r)
+    tested = {r.get("user_agent", "browser") for r in d.get("results", [])}
+    for (goal, success, blocked, _), rs in groups.items():
+        r, agents = rs[0], [x.get("user_agent", "browser") for x in rs]
+        who = "" if agents == ["browser"] or set(agents) == tested else f" (as {', '.join(agents)})"
+        runs = sum(x["counted"] for x in rs if x.get("runs", 1) > 1)
+        tries = f"{sum(x['passed'] for x in rs if x.get('runs', 1) > 1)} of {runs} tries worked. " if runs else ""
+        title = f"Agents only sometimes manage: {goal}" if success else \
+            f"Agents are turned away: {goal}" if blocked else f"Agent couldn't: {goal}"
+        cause = f"{r['cause_label']}. " if r.get("cause_label") else ""
+        urls = [u for x in rs for u in ([x["closest_url"]] if x.get("closest_url") else
+                                        [s["url"] for s in x.get("steps", []) if s.get("url")][-3:])]
+        out.append(_mk("agents", _slug(goal + agents[0]), title + who,
+                       # A fact the site never states may be left out on purpose, so it ranks below real faults.
+                       "notice" if r.get("cause") == "not_on_site" else "warning" if success or (r.get("type") != "action" and not blocked) else "serious",
+                       list(dict.fromkeys(urls)), detail=tries + cause + (r.get("reason") or ""),
+                       why="Assistants increasingly complete tasks for users. A task they can't finish is a lost lead.",
+                       fix=r.get("cause_fix") or "Fix what blocked the agent (see the reason and steps), then re-run the task.",
+                       evidence={"steps": r.get("steps", [])[:15], "cause": r.get("cause"), "agents": agents}))
     return out
 
 

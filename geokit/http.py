@@ -75,6 +75,13 @@ class Http:
                      user_agent or self.user_agent)
             return Fetched(url=url, final_url=url, status=None, error=f"{type(e).__name__}: {e}")
         elapsed = int((time.monotonic() - start) * 1000)
+        if "charset" not in r.headers.get("content-type", "").lower():
+            # With no charset given, requests assumes Latin-1 and garbles ’ and £ on the many pages that are UTF-8.
+            try:
+                r.content.decode("utf-8")
+                r.encoding = "utf-8"
+            except UnicodeDecodeError:
+                pass
         text = r.text if _is_text(r.headers.get("content-type", "")) else ""
         f = Fetched(
             url=url, final_url=r.url, status=r.status_code,

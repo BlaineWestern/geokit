@@ -67,6 +67,8 @@ function Builder({ onStarted }: { onStarted: () => void }) {
   const [checkpoint, setCheckpoint] = useState("");
   const [busy, setBusy] = useState(false);
   const [agent, setAgent] = useState("explorer");
+  const [live, setLive] = useState(false);
+  const [repeats, setRepeats] = useState(1);
   const [agentUas, setAgentUas] = useState<string[]>(["browser", "ChatGPT-User", "Claude-User"]);
   const [tier, setTier] = useState("light");
   const configs = useData(() => api.configs());
@@ -104,7 +106,7 @@ function Builder({ onStarted }: { onStarted: () => void }) {
     return {
       kind, url: ["url", "both"].includes(MODULES.find((m) => m.kind === kind)?.needs ?? "") ? url : null,
       config: ["config", "both"].includes(MODULES.find((m) => m.kind === kind)?.needs ?? "") ? config : null,
-      agent, user_agents: agentUas, tier,
+      agent, user_agents: agentUas, live, repeats, tier,
       max_pages: maxPages, query: query || null, judge, runs, sitemap_pages: kind === "social" ? socialPages : 0,
       engines: engines.length ? engines : null, brand: parsed.data?.brand?.name ?? null,
     };
@@ -191,7 +193,29 @@ function Builder({ onStarted }: { onStarted: () => void }) {
                     <SelectItem value="claude">Claude browsing (uses API key)</SelectItem>
                   </SelectContent>
                 </Select>
-                <p className="text-muted-foreground text-xs">{(parsed.data?.agent_tasks || []).length} agent tasks in this set. Forms are filled as a dry run, never sent.</p>
+                <p className="text-muted-foreground text-xs">{(parsed.data?.agent_tasks || []).length} agent tasks in this set. Forms are tested but never sent.</p>
+              </div>
+              <div className="grid gap-2">
+                <Label>How it visits</Label>
+                <Select value={live ? "live" : "html"} onValueChange={(v) => setLive(v === "live")}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="html">Reads the page code (fast)</SelectItem>
+                    <SelectItem value="live">Clicks in a real browser (records video)</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-xs">{live ? "Opens menus, closes cookie banners and tests forms. Needs Playwright on this computer." : "Can't open menus or run scripts, so it misses content that needs them."}</p>
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="tries">Tries per task</Label>
+                <Select value={String(repeats)} onValueChange={(v) => setRepeats(Number(v))}>
+                  <SelectTrigger id="tries"><SelectValue /></SelectTrigger>
+                  <SelectContent>{[1, 2, 3, 5].map((n) => <SelectItem key={n} value={String(n)}>{n}</SelectItem>)}</SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-xs">
+                  {(parsed.data?.agent_tasks || []).length * agentUas.length * repeats} attempts in total.
+                  {agent === "claude" ? " Claude takes a different route each time, so 3 tries is a fairer test. Each one costs API credit." : " The explorer repeats the same steps, so more tries mainly catch a slow or unreliable site."}
+                </p>
               </div>
               <div className="grid gap-2">
                 <Label>Visit as</Label>

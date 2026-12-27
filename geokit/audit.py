@@ -188,7 +188,9 @@ def analyse(crawl_result: dict) -> dict:
                 issues.append(issue("error", "sitemap_broken", f"URL is in the sitemap but returns HTTP {st}.", url))
             continue
         if p.get("duplicate_of"):
-            if not p.get("redirects"):
+            first = pages.get(p["duplicate_of"]) or {}
+            leads_here = first.get("redirects") and normalise(first["final_url"]) == normalise(url)
+            if not p.get("redirects") and not leads_here:      # the first address may be the one that redirects to this
                 issues.append(issue("warning", "host_variant",
                                     f"Same page as {p['duplicate_of']} at another address, without a redirect.", url))
             continue

@@ -56,9 +56,9 @@ class Runs:
 def target_of(d: dict, kind: str) -> str | None:
     if kind == "audit":
         return d.get("start_url")
-    if kind in ("visibility", "accuracy", "pr_targets"):
+    if kind in ("visibility", "accuracy", "pr_targets", "objectives"):
         return d.get("brand")
-    if kind in ("search_console", "opportunities", "rewrite_plan"):
+    if kind in ("search_console", "opportunities", "rewrite_plan", "magpie", "prompt_strategy", "persona_content"):
         return d.get("site")
     return d.get("url") or d.get("label") or d.get("source")
 

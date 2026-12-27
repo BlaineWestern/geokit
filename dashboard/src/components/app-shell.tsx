@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import {
-  Bot, ChevronsLeft, ChevronsRight, ClipboardCheck, Download, FileCog, FileText, FlaskConical, LayoutDashboard,
+  Bot, ChevronsLeft, Goal, ChevronsRight, ClipboardCheck, Download, FileCog, FileText, FlaskConical, LayoutDashboard,
   Link2, ListChecks, MessageSquareText, Play, Radar, ScrollText, Search, Share2, ShieldCheck, Target, TriangleAlert, History } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -19,6 +19,7 @@ type Item = { href: string; label: string; icon: typeof Radar; count?: (s: any) 
 const tabMatch = (tab: string) => (p: string, q: URLSearchParams) => p.startsWith("/results") && (q.get("tab") || "issues") === tab;
 const CORE: Item[] = [
   { href: "/", label: "Overview", icon: LayoutDashboard, match: (p) => p === "/" },
+  { href: "/objectives", label: "Objectives", icon: Goal },
   { href: "/run", label: "Run a scan", icon: Play, count: (s) => s?.running || undefined },
 ];
 const RESULTS: Item[] = [
@@ -39,7 +40,7 @@ const IMPROVE: Item[] = [
   { href: "/reports", label: "Reports", icon: FileText },
 ];
 const TITLES: Record<string, string> = {
-  "/": "Overview", "/run": "Run a scan", "/results": "Results", "/brands": "Brands & prompts",
+  "/": "Overview", "/objectives": "Objectives", "/run": "Run a scan", "/results": "Results", "/brands": "Brands & prompts",
   "/experiments": "Experiments", "/search": "Search & rewrites", "/snapshots": "Snapshots", "/checklist": "GEO checklist", "/reports": "Reports",
 };
 
