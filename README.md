@@ -113,6 +113,43 @@ Set `topics:` in a brand config (what you sell, in customers' words) to steer th
 
 Every issue now carries `effort` (low, medium, high) and `impact`; Fix first is ranked by impact for the effort (the AI Readiness Audit's ranked fixes). Add `agent_tasks:` to a brand config to run agent tests from the dashboard.
 
+## Objectives
+
+Say what your site and wider web presence should do, and geokit tests whether they do it. Set them on the Objectives page, or in the brand config:
+
+```yaml
+objectives:
+  - name: Funders can see who we've worked with
+    tests:
+      - {type: task, goal: Find past clients, expect: [Example Trust]}
+  - name: AI assistants recommend us for charity websites
+    area: web
+    tests:
+      - {type: mentioned, tag: charity websites, min: 50}
+      - {type: beats, competitor: Rival Studio}
+  - name: Our partner's directory links to us
+    area: web
+    tests:
+      - {type: page, url: "https://www.example.org/directory", links: true}
+```
+
+```bash
+geokit objectives brand.yaml                  # where each one stands, from scans you already have
+geokit objectives brand.yaml --test           # run the free scans they need first
+geokit objectives brand.yaml --test --paid    # also ask the AI models, with your API keys
+```
+
+| Test | Checks | Needs |
+|---|---|---|
+| `task` | An AI agent can find or do something on the site | free |
+| `page` | Any page, yours or not, contains words or links to you | free |
+| `score` | AI access, technical health, GEO checklist or social previews reach a score | free |
+| `mentioned`, `cited`, `beats`, `known_for` | AI answers name you, link to you, name you more than a competitor, or connect you with a theme | paid AI calls |
+| `accurate` | What AI says about you is right | paid AI calls |
+| `google_position`, `google_clicks`, `ai_visits` | Search Console and GA4 numbers | a Google pull |
+
+An objective is met when all its tests are, and partly met when some are. A test that hasn't been run says Not tested, and never counts as a pass or a fail. Paid scans never run unless you ask for them, and the weekly test is always free. Each result links to the scan behind it.
+
 ## Agent testing
 
 ```bash

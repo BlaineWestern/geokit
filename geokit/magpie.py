@@ -824,7 +824,7 @@ def run(site_url: str, tasks: list[dict], agent: str = "explorer", user_agents: 
                         Site(site_url, token, fetched=fetched if n == 0 else None)     # a repeat fetches everything again
                     tries.append(_attempt(site, t, agent, max_steps, model, client))
                 r = outcomes.combine(tries)
-                r["user_agent"] = ua
+                r.update(user_agent=ua, expect=t.get("expect") or [])
                 rows.append(r)
                 if progress:
                     progress(ua, t["goal"], r["success"])

@@ -254,6 +254,14 @@ def main(argv=None):
     mg.add_argument("--media-dir", default="geokit-out/agent-media", help="Where --browser saves videos and screenshots")
     mg.add_argument("-o", "--out")
 
+    ob = sub.add_parser("objectives", help="Does the site, and its wider web presence, do what you want it to?")
+    ob.add_argument("config", help="Brand YAML with objectives:")
+    ob.add_argument("--data-dir", default="geokit-data", help="Where the dashboard keeps its results")
+    ob.add_argument("--test", action="store_true", help="Run the free scans the objectives need, then judge them")
+    ob.add_argument("--paid", action="store_true", help="With --test, also ask the AI models (uses your API keys)")
+    ob.add_argument("--browser", action="store_true", help="With --test, run agent tasks in a real browser")
+    ob.add_argument("--site", help="The site to test (default: the brand's first domain)")
+
     fp = sub.add_parser("fix-prompt", help="Turn scan results into instructions for Claude Code, Cursor or Codex")
     fp.add_argument("files", nargs="+", help="Results saved by geokit (audit, ai-access, agents...)")
     fp.add_argument("--limit", type=int, default=25, help="Most issues to include")
@@ -534,7 +542,8 @@ def main(argv=None):
     elif args.cmd == "agents":
         from . import magpie
         cfg = magpie.load_tasks(args.config)
-        tasks = cfg.get("tasks") or cfg.get("agent_tasks") or []
+        from . import objectives
+        tasks = cfg.get("tasks") or objectives.agent_tasks(cfg)
         site = args.site or cfg.get("site")
         if not 1 <= args.repeats <= 10:
             sys.exit("--repeats must be between 1 and 10")
@@ -555,6 +564,8 @@ def main(argv=None):
         if args.browser:
             print(res["video_note"] or f"Videos and screenshots are in {args.media_dir}", file=sys.stderr)
         _write(res, args.out, "geokit-out/agents.json")
+    elif args.cmd == "objectives":
+        sys.exit(_objectives(args))
     elif args.cmd == "fix-prompt":
         from . import fixprompt, issues as issue_model
         from .report import kind as detect_kind
@@ -616,6 +627,72 @@ def main(argv=None):
         from . import report
         path = report.build(args.inputs, args.out, args.title)
         print(f"Saved {path}")
+
+
+def _objectives(args) -> int:
+    import datetime as dt
+    import uuid
+    from . import insights, objectives, visibility
+    cfg = visibility.load_config(args.config)
+    folder = Path(args.data_dir) / "runs"
+    folder.mkdir(parents=True, exist_ok=True)
+    runs, url = insights.Runs(folder), args.site or objectives.site_of(cfg)
+
+    def save(kind: str, result: dict, rid: str | None = None) -> str:
+        now = dt.datetime.now()
+        rid = rid or f"{now:%Y%m%d-%H%M%S}-{kind}-{uuid.uuid4().hex[:6]}"
+        meta = {"id": rid, "kind": kind, "created": now.isoformat(timespec="seconds")}
+        (folder / f"{rid}.json").write_text(json.dumps({**result, "_meta": meta}, default=str))
+        return rid
+
+    def scan(kind: str):
+        if kind == "visibility":
+            return save(kind, visibility.run(cfg, progress=_prog))
+        if kind == "accuracy":
+            from . import accuracy
+            return save(kind, accuracy.run(cfg, progress=_prog))
+        if not url:
+            raise ValueError("Give the site with --site, or add domains: to the brand")
+        if kind == "magpie":
+            from . import magpie
+            media = uuid.uuid4().hex[:12] if args.browser else None
+            res = magpie.run(url, objectives.agent_tasks(cfg), live=args.browser,
+                             media_dir=str(Path(args.data_dir) / "agent-media" / media) if media else None)
+            return save(kind, {**res, "media": media})
+        import importlib
+        mod = importlib.import_module(f"geokit.{kind}")
+        return save(kind, mod.run([url]) if kind == "social" else mod.run(url, cfg["brand"]["name"]) if kind == "checklist" else mod.run(url))
+
+    if args.paid and not args.test:
+        sys.exit("--paid only works with --test")
+    if args.test:
+        rid = objectives.test_all(cfg, runs, scan, lambda d, r: save("objectives", d, r), args.paid, log=_prog)
+        for e in runs.load(rid)["errors"]:
+            print(f"Couldn't run {e['scan']}: {e['error']}", file=sys.stderr)
+    d = objectives.evaluate(cfg, runs)
+    word = {"met": "MET", "partly": "PARTLY MET", "not_met": "NOT MET", "check": "CHECK BY HAND", "untested": "NOT TESTED"}
+    for p in d["problems"]:
+        print(f"Skipped: {p}", file=sys.stderr)
+    if not d["objectives"]:
+        print("No objectives in this config yet. A starting point to paste in:\n")
+        import yaml
+        rows = [{k: v for k, v in o.items() if k != "id"} for o in objectives.suggest(cfg)]
+        print(yaml.safe_dump({"objectives": rows}, sort_keys=False, allow_unicode=True))
+        return 0
+    for area, label in objectives.AREAS.items():
+        rows = [o for o in d["objectives"] if o["area"] == area]
+        if rows:
+            print(f"\n{label}")
+        for o in rows:
+            print(f"  {word[o['status']]:<14}{o['name']}")
+            for t in o["tests"]:
+                when = f", {t['scanned'][:10]}" if t["scanned"] else ""
+                print(f"      {word[t['status']].lower():<14}{t['label']}: {t['measured'] or 'no scan yet'}{when}")
+                if t["fix"]:
+                    print(f"      {'':<14}Next: {t['fix']}")
+    s = d["summary"]
+    print(f"\n{s['met']} of {s['objectives']} objectives met")
+    return 0
 
 
 def _site(arg: str | None) -> str:

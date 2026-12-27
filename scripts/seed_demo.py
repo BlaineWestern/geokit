@@ -115,6 +115,15 @@ def main(data_dir: str, site: str | None = None):
                            {"goal": "Book a discovery call", "type": "action"},
                            {"goal": "Request a quote for my company", "type": "action"},
                            {"goal": "Find which services Acme offers"}],
+           "objectives": [
+               {"name": "Buyers can find what an audit costs", "area": "site",
+                "tests": [{"type": "task", "goal": "Find the price of a GEO audit", "expect": ["£"]}]},
+               {"name": "AI search tools can read the site", "area": "site", "tests": [{"type": "score", "of": "ai_access", "min": 90}]},
+               {"name": "AI assistants recommend Acme for GEO work", "area": "web",
+                "tests": [{"type": "mentioned", "tag": "geo", "min": 50}, {"type": "beats", "competitor": "Rivalco", "tag": "geo"}]},
+               {"name": "Acme is known for technical SEO", "area": "web",
+                "tests": [{"type": "known_for", "words": ["technical SEO", "log analysis"], "min": 60}]},
+               {"name": "AI gets our facts right", "area": "web", "tests": [{"type": "accurate", "min": 90}]}],
            # Demo prices only: put each vendor's current list prices here for real runs.
            "pricing": {"openai": {"input_per_mtok": 2.0, "output_per_mtok": 10.0, "per_search": 0.01},
                        "gemini": {"input_per_mtok": 1.5, "output_per_mtok": 10.0, "per_grounded_request": 0.035}},

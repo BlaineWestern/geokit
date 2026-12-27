@@ -12,6 +12,7 @@ import { CheckBadge, Delta, ModelBars, ModelName, N, PriorityBadge } from "@/com
 import { useEvidence } from "@/components/evidence";
 import { TrendCard } from "@/components/overview/trend";
 import { AudiencesCard } from "@/components/overview/audiences";
+import { ObjectivesCard } from "@/components/overview/objectives";
 import { CompetitorMatrix } from "@/components/overview/matrix";
 import { api, MODULE_LABEL, pct, when, type Issue } from "@/lib/api";
 import { modelLabel } from "@/lib/models";
@@ -52,6 +53,7 @@ function Overview() {
         <Kpi label="Technical health" k={k.health} value={k.health && `${k.health.value}`} unit="/100" deltaUnit="num" nWhat="pages" href="/results?tab=issues" />
         <Kpi label="AI crawler access" k={k.ai_access} value={k.ai_access && `${k.ai_access.value}`} unit="/100" deltaUnit="num" nWhat="bots probed" href="/results?tab=ai_access" />
       </div>
+      <ObjectivesCard />
       <AudiencesCard />
       <div className="mt-4 grid gap-4 xl:grid-cols-3">
         <div className="xl:col-span-2"><TrendCard trend={d.trend} events={d.events} engines={filters.engines.length ? filters.engines : d.engines} onChanged={ov.refresh} /></div>
