@@ -669,11 +669,11 @@ for (const el of document.querySelectorAll('body *')) {
   if (cs.position === 'fixed' || cs.display === 'none' || el.closest('[role=dialog],[aria-modal=true]')) continue;
   const r = el.getBoundingClientRect();
   if (parseFloat(cs.opacity) < 0.05 && r.width > 0 && r.height > 0 &&
-      ((el.innerText || '').trim().length > 20 || el.matches('img,svg,picture,video') ||
+      ((el.innerText || '').trim().length > 0 || el.matches('img,svg,picture,video') ||
        el.querySelector('img,svg,picture,video') || cs.backgroundImage !== 'none')) {
     show(el);
   } else if (cs.visibility === 'hidden' && r.width > 0 && r.height > 0 &&
-             (el.querySelector('img,picture,svg') || (el.textContent || '').trim().length > 20) &&
+             (el.querySelector('img,picture,svg') || (el.textContent || '').trim().length > 0) &&
              !el.closest('nav,header,[role=menu],[aria-expanded],[aria-hidden=true]')) {
     show(el);   // carousels and sections waiting for their script
   }
@@ -725,10 +725,13 @@ CONSENT_CSS = ("<style>#onetrust-consent-sdk,#CybotCookiebotDialog,#usercentrics
                "[id*=cookie-notice],[class*=cookie-notice]{display:none!important}</style>")
 
 # scroll the whole page so scroll-triggered effects and lazy images run, then back to the top
-SCROLL_JS = """async () => { const step = innerHeight * 0.8;
-  for (let y = 0; y < document.documentElement.scrollHeight && y < 120000; y += step) {
-    scrollTo(0, y); await new Promise(r => setTimeout(r, 60)); }
-  scrollTo(0, 0); await new Promise(r => setTimeout(r, 400)); }"""
+SCROLL_JS = """async () => { const step = innerHeight * 0.8, wait = ms => new Promise(r => setTimeout(r, ms));
+  let y = 0;
+  for (let round = 0; round < 8; round++) {           // pages that load more as you scroll: until it stops growing
+    for (; y < document.documentElement.scrollHeight && y < 120000; y += step) { scrollTo(0, y); await wait(60); }
+    const h = document.documentElement.scrollHeight; await wait(900);
+    if (document.documentElement.scrollHeight <= h) break; }
+  scrollTo(0, 0); await wait(400); }"""
 
 
 def replay_html(html: str) -> str:
@@ -977,6 +980,7 @@ class _Recorder:
             page.goto(url, wait_until="load", timeout=30000)
             page.wait_for_timeout(800)
             page.evaluate(SCROLL_JS)
+            page.evaluate(WAIT_IMAGES_JS)
             try:
                 page.wait_for_load_state("networkidle", timeout=6000)
             except Exception:  # noqa: BLE001 - pages that poll never go idle

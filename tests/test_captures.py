@@ -261,6 +261,7 @@ def test_browser_capture_then_replay_without_blank_sections(tmp_path, monkeypatc
     pages = {
         "/": '<html><head><title>Home</title><script src="/app.js"></script></head><body>'
              + "".join(f'<section class=fx style="height:600px">{words} {i}</section>' for i in range(4))
+             + '<h2 class=fx>Insights</h2>'
              + '<div id=late></div><img srcset="/pic-640x360.svg 640w, /pic-1280x720.svg 1280w" sizes="100vw">'
              '<link rel=preconnect href="https://www.youtube.com"></body></html>',
         # fades every section out at the top of the page (as scroll libraries do), loads more later
@@ -295,3 +296,24 @@ def test_saved_size_stands_in_for_another_size(tmp_path):
     assert captures.asset_or_size(st, "https://s.test/ocean-1280x720.webp", None)
     assert not captures.asset_or_size(st, "https://s.test/other-1280x720.webp", None)
     st.close()
+
+
+@pytest.mark.skipif(not __import__("geokit.render", fromlist=["x"]).browser_available(), reason="needs Chrome")
+def test_browser_capture_saves_what_loads_on_scroll(tmp_path, monkeypatch):
+    pytest.importorskip("playwright.sync_api")
+    monkeypatch.setenv("GEOKIT_CAPTURE_BROWSER", "1")
+    pages = {
+        "/": '<html><head><script src="/more.js"></script></head><body><div id=list style="height:2000px">first</div></body></html>',
+        # a second batch of projects arrives once the visitor reaches the bottom
+        "/more.js": "let done=false;addEventListener('scroll',()=>{if(!done&&scrollY+innerHeight>=document.body.scrollHeight-50){"
+                    "done=true;const i=document.createElement('img');i.src='/batch2.svg';document.body.appendChild(i);}});",
+        "/batch2.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+    }
+    srv, url = _site(pages)
+    st = captures.start(tmp_path / "s.db", assets=True)
+    try:
+        Http().get(url + "/")
+        assert st.asset(url + "/batch2.svg")
+    finally:
+        captures.stop()
+        srv.shutdown()
