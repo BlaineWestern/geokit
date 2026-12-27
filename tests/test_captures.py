@@ -303,13 +303,16 @@ def test_browser_capture_saves_what_loads_on_scroll(tmp_path, monkeypatch):
     pytest.importorskip("playwright.sync_api")
     monkeypatch.setenv("GEOKIT_CAPTURE_BROWSER", "1")
     pages = {
-        "/": '<html><head><script src="/more.js"></script></head><body><div id=list style="height:2000px">first</div></body></html>',
+        "/": '<html><head><script src="/more.js"></script></head><body><div id=list style="height:2000px">first</div>'
+             '<footer style="height:2500px">footer</footer></body></html>',
         # a second batch of projects arrives once the visitor reaches the bottom
         # three more batches, each arriving a little later, once the visitor reaches the bottom
         "/more.js": "let n=0,busy=false;addEventListener('scroll',()=>{if(!busy&&n<3&&scrollY+innerHeight>="
                     "document.body.scrollHeight-50){busy=true;setTimeout(()=>{n++;const d=document.createElement('div');"
-                    "d.style.height='1500px';const i=document.createElement('img');i.src='/batch'+n+'.svg';d.appendChild(i);"
-                    "document.body.appendChild(d);busy=false},700)}});",
+                    "for(let k=0;k<3;k++){const b=document.createElement('div');b.style.height='1500px';"
+                    "const i=document.createElement('img');i.loading='lazy';i.width=10;i.height=10;"
+                    "i.src='/batch'+n+'.svg?k='+k;b.appendChild(i);d.appendChild(b)}"
+                    "document.querySelector('footer').before(d);busy=false},700)}});",
         "/batch1.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
         "/batch3.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
         "/batch2.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
@@ -318,7 +321,8 @@ def test_browser_capture_saves_what_loads_on_scroll(tmp_path, monkeypatch):
     st = captures.start(tmp_path / "s.db", assets=True)
     try:
         Http().get(url + "/")
-        assert all(st.asset(f"{url}/batch{n}.svg") for n in (1, 2, 3))
+        # every photo of every batch, though each batch lands mid-page and its photos load only in view
+        assert all(st.asset(f"{url}/batch{n}.svg?k={k}") for n in (1, 2, 3) for k in range(3))
     finally:
         captures.stop()
         srv.shutdown()

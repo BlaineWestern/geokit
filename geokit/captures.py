@@ -735,7 +735,8 @@ SCROLL_JS = """async () => { const step = innerHeight * 0.8, wait = ms => new Pr
 
 
 SCROLL_DOWN_JS = """async () => { const step = innerHeight * 0.8;
-  for (let y = scrollY; y < document.documentElement.scrollHeight && y < 120000; y += step) {
+  // from the top each time: new batches land mid-page, above the footer, and lazy photos load only in view
+  for (let y = 0; y < document.documentElement.scrollHeight && y < 120000; y += step) {
     scrollTo(0, y); await new Promise(r => setTimeout(r, 60)); }
   scrollTo(0, document.documentElement.scrollHeight); }"""
 
