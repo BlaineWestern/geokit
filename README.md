@@ -143,12 +143,13 @@ geokit objectives brand.yaml --test --paid    # also ask the AI models, with you
 |---|---|---|
 | `task` | An AI agent can find or do something on the site | free |
 | `page` | Any page, yours or not, contains words or links to you | free |
+| `crawlers` | The crawlers behind AI search can open the pages checked. Training crawlers aren't counted | free |
 | `score` | AI access, technical health, GEO checklist or social previews reach a score | free |
 | `mentioned`, `cited`, `beats`, `known_for` | AI answers name you, link to you, name you more than a competitor, or connect you with a theme | paid AI calls |
 | `accurate` | What AI says about you is right | paid AI calls |
 | `google_position`, `google_clicks`, `ai_visits` | Search Console and GA4 numbers | a Google pull |
 
-An objective is met when all its tests are, and partly met when some are. A test that hasn't been run says Not tested, and never counts as a pass or a fail. Paid scans never run unless you ask for them, and the weekly test is always free. Each result links to the scan behind it.
+An objective is met when all its tests are, and partly met when some are. The brand needs `prompts:` only for the AI answer tests. A test that hasn't been run says Not tested, and never counts as a pass or a fail. Paid scans never run unless you ask for them, and the weekly test is always free. Each result links to the scan behind it.
 
 ## Agent testing
 

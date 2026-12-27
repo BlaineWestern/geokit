@@ -216,5 +216,56 @@ def test_command_line(tmp_path, web, capsys):
     p.write_text(yaml.safe_dump(cfg))
     with pytest.raises(SystemExit) as e:
         main(["objectives", str(p), "--data-dir", str(tmp_path / "d"), "--test"])
-    assert not e.value.code and "1 of 1 objectives met" in capsys.readouterr().out
+    assert not e.value.code and "1 of 1 objective met" in capsys.readouterr().out
     assert visibility.load_config(str(p))["objectives"]
+
+
+def test_crawlers_judges_access_alone(store):
+    runs, save = store
+    bots = [{"bot": "OAI-SearchBot", "purpose": "search", "allowed_all": True}, {"bot": "Claude-User", "purpose": "user", "allowed_all": True},
+            {"bot": "GPTBot", "purpose": "training", "allowed_all": False}]
+
+    def saved(**verdicts):
+        save("ai_access", {"url": "https://acme.test/", "score": 83, "robots": bots, "probes": [{"bot": b.replace("_", "-"), "verdict": v} for b, v in verdicts.items()]})
+        return _one(_cfg({"type": "crawlers"}), runs)
+    ok = saved(OAI_SearchBot="ok", Claude_User="ok", GPTBot="blocked")
+    assert (ok["status"], ok["measured"]) == ("met", "All 2 can")              # a low score or a blocked training crawler doesn't count
+    bad = saved(OAI_SearchBot="ok", Claude_User="blocked")
+    assert (bad["status"], bad["measured"]) == ("not_met", "1 of 2 can") and "Claude-User" in bad["detail"]
+    assert saved(OAI_SearchBot="error", Claude_User="ok")["status"] == "untested"
+
+
+def test_a_config_without_prompts_still_works(tmp_path):
+    p = tmp_path / "b.yaml"
+    p.write_text("brand: {name: Acme, domains: [acme.test]}\nobjectives: [{name: X, tests: [{type: crawlers}]}]")
+    cfg = visibility.load_config(str(p))
+    assert cfg["prompts"] == [] and objectives.plan(cfg)["free"] == ["ai_access"]
+    with pytest.raises(ValueError, match="no prompts"):
+        visibility.run(cfg)
+
+
+def test_an_untested_objective_does_not_read_as_a_failure():
+    s = {"objectives": 6, "met": 3, "partly": 0, "not_met": 2, "check": 0, "untested": 1}
+    assert objectives.headline(s) == "3 of 5 tested objectives met, 1 not tested"
+    assert objectives.headline({**s, "untested": 0, "objectives": 5}) == "3 of 5 objectives met"
+    assert objectives.headline({**s, "untested": 6}) == "6 objectives, none tested yet"
+
+
+def test_an_answer_starts_and_ends_on_whole_words():
+    from geokit.magpie import _snippet
+    text = "organisations " * 10 + "Catchment Planner " + "organisations " * 10
+    got = _snippet(text, "Catchment Planner")
+    assert "Catchment Planner" in got and set(got.split()) == {"organisations", "Catchment", "Planner"}
+    assert _snippet("x" * 300 + "KEY" + "y" * 300, "KEY") == "KEY"
+
+
+def test_an_address_that_redirects_to_www_is_not_a_duplicate():
+    from geokit import audit
+    def page(url, **kw):
+        return {"url": url, "status": 200, "final_url": url, "redirects": [], **kw}
+    def codes(first):
+        crawl = {"start_url": first["url"], "robots_txt": "x", "sitemaps": ["s"], "sitemap_url_count": 0, "sitemap_urls": [], "inlinks": {},
+                 "pages": {first["url"]: first, "https://www.a.test/": page("https://www.a.test/", duplicate_of=first["url"])}}
+        return {i["code"] for i in audit.analyse(crawl)["issues"]}
+    assert "host_variant" not in codes(page("https://a.test/", final_url="https://www.a.test/", redirects=[(307, "https://a.test/")]))
+    assert "host_variant" in codes(page("https://a.test/"))

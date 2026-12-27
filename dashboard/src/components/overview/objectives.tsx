@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Verdict } from "@/components/bits";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import { STATUS_WORD } from "@/lib/objectives";
+import { headline, STATUS_WORD } from "@/lib/objectives";
 import { useBrand } from "@/lib/use-brand";
 import { useData } from "@/lib/use-data";
 
@@ -19,7 +19,7 @@ export function ObjectivesCard() {
   return (
     <Card className="mt-4">
       <CardHeader>
-        <CardTitle>{objectives.length ? `${summary.met} of ${summary.objectives} objectives met` : "What should your site and web presence do?"}</CardTitle>
+        <CardTitle>{objectives.length ? headline(summary, "objectives") : "What should your site and web presence do?"}</CardTitle>
         <CardDescription>
           {objectives.length ? <Link className="underline" href="/objectives">See every objective and its evidence</Link>
             : <><Link className="underline" href="/objectives">Set objectives</Link> and geokit tests whether each one is true.</>}

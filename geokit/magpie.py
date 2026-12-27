@@ -560,7 +560,14 @@ def _snippet(text: str, needle: str, width: int = 140) -> str:
     i = text.lower().find(needle.lower())
     if i < 0:
         return text[:width]
-    return text[max(0, i - width // 2): i + width // 2].strip()
+    a, b = max(0, i - width // 2), min(len(text), i + max(width // 2, len(needle)))
+    if a:                                      # start and end on whole words, without cutting the needle
+        gap = text.find(" ", a, i)
+        a = gap + 1 if gap >= 0 else i
+    if b < len(text):
+        gap = text.rfind(" ", i + len(needle), b + 1)
+        b = gap if gap >= 0 else i + len(needle)
+    return text[a:b].strip()
 
 
 def _result(task, agent, ok, steps, blockers, notes, t0, reason=None, verified=True, **extra):

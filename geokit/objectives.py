@@ -25,7 +25,7 @@ import json
 import re
 from collections import Counter
 
-from . import insights, outcomes
+from . import insights, issues, outcomes
 from .http import Http
 from .visibility import _matches_domain, domain_of, entities, persona_list, prompt_personas
 
@@ -47,6 +47,7 @@ TYPES: dict[str, dict] = {
         {"key": "url", "label": "Page address", "kind": "url", "required": True, "hint": "On your site, or anywhere else: a directory, a partner, an article"},
         {"key": "says", "label": "Words it must contain", "kind": "list", "hint": "Comma separated"},
         {"key": "links", "label": "It must link to your site", "kind": "bool"}]},
+    "crawlers": {"label": "AI search tools can open the site", "area": "site", "scan": "ai_access", "fields": []},
     "score": {"label": "A geokit score is high enough", "area": "site", "scan": None, "fields": [
         {"key": "of", "label": "Score", "kind": "select", "required": True, "options": []},
         {"key": "min", "label": "At least (out of 100)", "default": 90, **_PCT}]},
@@ -88,6 +89,7 @@ FIX = {
     "known_for": "Say this plainly on your home and about pages, and in your profiles elsewhere. Use the same words each time.",
     "accurate": "Correct the pages behind the wrong claims, starting with your own.",
     "score": "Work through this scan's issues, most serious first.",
+    "crawlers": "Allow these in robots.txt, and in your firewall or CDN's bot settings.",
     "google_position": "Improve the page that ranks for it: use Search & rewrites for a brief.",
     "google_clicks": "Start with the pages just off the top of Google, listed in Search & rewrites.",
     "ai_visits": "Raise how often AI answers link to you: more links come before more visits.",
@@ -228,6 +230,7 @@ def _target(t: dict) -> str:
         "page": lambda: f"{re.sub(r'^https?://(www[.])?', '', t['url']).rstrip('/')} " + " and ".join(
             ([f"says {' and '.join('“' + s + '”' for s in t['says'])}"] if t.get("says") else [])
             + (["links to your site"] if t.get("links") else [])),
+        "crawlers": lambda: "AI search tools can open the pages checked, and get the same content as people",
         "score": lambda: f"{SCORES[t['of']][0]} scores at least {t['min']}",
         "mentioned": lambda: f"AI answers{about} mention you at least {t['min']}% of the time",
         "cited": lambda: f"AI answers{about} link to your site at least {t['min']}% of the time",
@@ -303,7 +306,20 @@ def run_test(t: dict, res: Results) -> dict:
         return done(m, p["status"] == "met", p["measured"], p.get("detail"), p.get("fix"), p["status"]) if m else out
     if kind == "score":
         m, v = res.find(scan, SCORES[t["of"]][2])
-        return done(m, v >= t["min"], f"{v}/100") if m else out
+        if not m:
+            return out
+        top = [i["title"] for i in sorted(issues.from_run(res.runs.load(m["id"]), scan), key=issues.sort_key)[:3]] if v < t["min"] else []
+        return done(m, v >= t["min"], f"{v}/100", f"Biggest issues: {'; '.join(top)}" if top else None)
+    if kind == "crawlers":
+        m, got = res.find("ai_access", _crawlers)
+        if not m:
+            return out
+        names, shut, unsure = got
+        if shut:
+            return done(m, False, f"{len(names) - len(shut)} of {len(names)} can", "Kept out or shown less: " + ", ".join(shut))
+        if unsure:
+            return done(m, False, "Couldn't tell", "The site didn't answer properly for: " + ", ".join(unsure), status="untested")
+        return done(m, True, f"All {len(names)} can")
     if kind in ("mentioned", "cited", "beats", "known_for"):
         m, recs = res.find("visibility", lambda d: _answers(d, t))
         if not m:
@@ -354,6 +370,17 @@ def run_test(t: dict, res: Results) -> dict:
     return out
 
 
+def _crawlers(d: dict):
+    """(crawlers that search or fetch pages for people, those kept out, those the test couldn't settle). Training crawlers are left
+    out: blocking them is a choice, and doesn't stop AI search."""
+    rules = {r["bot"]: r["allowed_all"] for r in d.get("robots") or [] if r["purpose"] in ("search", "user")}
+    if not rules:
+        return None
+    seen = {p["bot"]: p["verdict"] for p in d.get("probes") or []}
+    shut = [b for b, ok in rules.items() if not ok or seen.get(b) in ("blocked", "reduced")]
+    return list(rules), shut, [b for b in rules if b not in shut and seen.get(b, "ok") != "ok"]
+
+
 def _text(p) -> str:
     return str(p.get("text") if isinstance(p, dict) else p)
 
@@ -377,7 +404,7 @@ def _task(rs: list[dict], done, meta) -> dict:
     r = rs[0]
     flaky = [x for x in rs if x.get("flaky")]
     return done(meta, True, "Done" + (f" as {who(rs)}" if many else ""),
-                "It worked on most tries, not all" if flaky else (r.get("answer") or "")[:160] or None)
+                "It worked on most tries, not all" if flaky else " ".join(x for x in ((r.get("answer") or "")[:160], r.get("note")) if x) or None)
 
 
 # ---------------------------------------------------------------- the view
@@ -411,6 +438,14 @@ def evaluate(cfg: dict, runs: insights.Runs, only_brand: bool = False) -> dict:
 def summarise(rows: list[dict]) -> dict:
     by = {s: sum(r["status"] == s for r in rows) for s in STATUSES}
     return {"objectives": len(rows), **by}
+
+
+def headline(s: dict) -> str:
+    """'3 of 5 tested objectives met, 1 not tested': an untested one mustn't read as a failure."""
+    tested = s["objectives"] - s["untested"]
+    if not tested:
+        return f"{s['objectives']} objective{'s' * (s['objectives'] != 1)}, none tested yet"
+    return f"{s['met']} of {tested}{' tested' * bool(s['untested'])} objective{'s' * (tested != 1)} met" + (f", {s['untested']} not tested" if s["untested"] else "")
 
 
 def plan(cfg: dict) -> dict:
@@ -502,7 +537,7 @@ def suggest(cfg: dict) -> list[dict]:
     if finds:
         out.append({"name": "Visitors can find the facts they need to decide", "area": "site",
                     "tests": [{"type": "task", "goal": t["goal"], **({"expect": t["expect"]} if t.get("expect") else {})} for t in finds]})
-    out.append({"name": "AI search tools can read the site", "area": "site", "tests": [{"type": "score", "of": "ai_access", "min": 90}]})
+    out.append({"name": "AI search tools can read the site", "area": "site", "tests": [{"type": "crawlers"}]})
     top = tags.most_common(1)[0][0] if tags else None
     out.append({"name": f"AI assistants recommend {b['name']}" + (f" for {top}" if top else ""), "area": "web",
                 "tests": [{"type": "mentioned", "min": 50, **({"tag": top} if top else {})}]})

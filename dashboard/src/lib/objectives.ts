@@ -22,6 +22,13 @@ export type ObjectivesView = {
   options: Record<"tag" | "prompt" | "competitor" | "task", string[]>;
 };
 
+/** An untested objective mustn't read as a failure, so it isn't in the total. */
+export function headline(s: Counts, noun = "") {
+  const tested = s.objectives - s.untested;
+  const what = noun && ` ${(tested || s.objectives) === 1 ? noun.replace(/s$/, "") : noun}`;
+  return tested ? `${s.met} of ${tested}${s.untested ? " tested" : ""}${what} met` : `${s.objectives}${what}, none tested yet`;
+}
+
 export const STATUS_WORD: Record<ObjStatus, [string, string]> = {
   met: ["pass", "Met"], partly: ["warn", "Partly met"], not_met: ["fail", "Not met"], check: ["warn", "Check by hand"], untested: ["manual", "Not tested"],
 };

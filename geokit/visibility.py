@@ -32,7 +32,7 @@ def load_config(path: str) -> dict:
     with open(path) as f:
         cfg = yaml.safe_load(f)
     cfg.setdefault("competitors", [])
-    cfg["prompts"] = [p if isinstance(p, dict) else {"text": p} for p in cfg["prompts"]]
+    cfg["prompts"] = [p if isinstance(p, dict) else {"text": p} for p in cfg.get("prompts") or []]
     return cfg
 
 
@@ -137,6 +137,8 @@ def run(cfg: dict, engine_names: list[str] | None = None, runs: int | None = Non
     ents = entities(cfg)
     brand = cfg["brand"]["name"]
     eng_cfg = cfg.get("engines") or {"claude": {}}
+    if not cfg["prompts"]:
+        raise ValueError("This brand has no prompts yet, so there is nothing to ask the AI models. Add some in Brands & prompts.")
     names = engine_names or list(eng_cfg)
     runs = runs or cfg.get("runs_per_prompt", 1)
     personas = {x["name"]: x for x in persona_list(cfg)}

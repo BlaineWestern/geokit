@@ -12,7 +12,7 @@ import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/componen
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, KIND_LABEL, when, type Job } from "@/lib/api";
-import { STATUS_WORD, type Draft, type Objective, type ObjectivesView, type TestResult } from "@/lib/objectives";
+import { headline, STATUS_WORD, type Draft, type Objective, type ObjectivesView, type TestResult } from "@/lib/objectives";
 import { useBrand } from "@/lib/use-brand";
 import { useData } from "@/lib/use-data";
 
@@ -62,7 +62,7 @@ function Objectives({ config }: { config: string }) {
         {v.objectives.length > 0 && (
           <Card>
             <CardHeader>
-              <CardTitle className="text-2xl tabular-nums">{s.met} of {s.objectives} met</CardTitle>
+              <CardTitle className="text-2xl tabular-nums">{headline(s)}</CardTitle>
               <p className="text-muted-foreground text-sm">{[rest.join(", "), v.last_tested ? `Last tested ${when(v.last_tested)}` : ""].filter(Boolean).join(". ")}</p>
             </CardHeader>
             <CardContent><TestPanel v={v} config={config} onDone={view.refresh} /></CardContent>

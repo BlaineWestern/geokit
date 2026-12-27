@@ -688,10 +688,12 @@ def _objectives(args) -> int:
             for t in o["tests"]:
                 when = f", {t['scanned'][:10]}" if t["scanned"] else ""
                 print(f"      {word[t['status']].lower():<14}{t['label']}: {t['measured'] or 'no scan yet'}{when}")
+                if t["detail"]:
+                    print(f"      {'':<14}{t['detail']}")
                 if t["fix"]:
                     print(f"      {'':<14}Next: {t['fix']}")
     s = d["summary"]
-    print(f"\n{s['met']} of {s['objectives']} objectives met")
+    print(f"\n{objectives.headline(s)}")
     return 0
 
 

@@ -118,7 +118,7 @@ def main(data_dir: str, site: str | None = None):
            "objectives": [
                {"name": "Buyers can find what an audit costs", "area": "site",
                 "tests": [{"type": "task", "goal": "Find the price of a GEO audit", "expect": ["£"]}]},
-               {"name": "AI search tools can read the site", "area": "site", "tests": [{"type": "score", "of": "ai_access", "min": 90}]},
+               {"name": "AI search tools can read the site", "area": "site", "tests": [{"type": "crawlers"}]},
                {"name": "AI assistants recommend Acme for GEO work", "area": "web",
                 "tests": [{"type": "mentioned", "tag": "geo", "min": 50}, {"type": "beats", "competitor": "Rivalco", "tag": "geo"}]},
                {"name": "Acme is known for technical SEO", "area": "web",
