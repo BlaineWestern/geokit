@@ -326,3 +326,32 @@ def test_browser_capture_saves_what_loads_on_scroll(tmp_path, monkeypatch):
     finally:
         captures.stop()
         srv.shutdown()
+
+
+@pytest.mark.skipif(not __import__("geokit.render", fromlist=["x"]).browser_available(), reason="needs Chrome")
+def test_window_fixed_background_repeats_down_the_page(store, tmp_path):
+    """A moving background fixed to the window shows behind every screen, not only the first."""
+    pytest.importorskip("playwright.sync_api")
+    pages = {"/": '<html><head><title>Bg</title></head><body style="margin:0">'
+                  '<canvas id=bg style="position:fixed;inset:0;width:100%;height:100%;z-index:-1"></canvas>'
+                  '<div style="height:3000px"><p>Text over the moving background</p></div>'
+                  '<script src="/bg.js"></script></body></html>',
+             "/bg.js": "const c=document.getElementById('bg');c.width=innerWidth;c.height=innerHeight;"
+                       "const g=c.getContext('2d');g.fillStyle='rgb(255,0,0)';g.fillRect(0,0,c.width,c.height);"}
+    srv, url = _site(pages)
+    Http().get(url + "/")
+    srv.shutdown()
+    captures.export(store, "127.0.0.1", tmp_path / "e", screenshots=True)
+    png = (tmp_path / "e" / "screens" / "0000.png").read_bytes()
+    from playwright.sync_api import sync_playwright
+    from geokit.render import browser_kw
+    import base64
+    with sync_playwright() as pw:       # read the pixel near the bottom of the shot
+        b = pw.chromium.launch(**browser_kw())
+        pg = b.new_page()
+        px = pg.evaluate("""async (src) => { const i = new Image(); i.src = src; await i.decode();
+          const c = document.createElement('canvas'); c.width = i.width; c.height = i.height;
+          const g = c.getContext('2d'); g.drawImage(i, 0, 0); return [i.height, [...g.getImageData(5, i.height - 50, 1, 1).data]]; }""",
+                         "data:image/png;base64," + base64.b64encode(png).decode())
+        b.close()
+    assert px[0] >= 3000 and px[1][0] > 200 and px[1][1] < 50, px

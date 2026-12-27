@@ -745,6 +745,31 @@ MISSING_IMAGES_JS = """() => [...document.images].filter(i => { const r = i.getB
     && (i.currentSrc || i.src) && !(i.currentSrc || i.src).startsWith('data:'); }).length"""
 
 
+# a background fixed to the window (a moving canvas, a photo) shows behind every screen a visitor scrolls
+# through, but a full-page screenshot draws it once at the top: find it, so it can be repeated down the page
+FIXED_BG_JS = """() => { const out = [];
+  for (const el of document.querySelectorAll('body *')) { const c = getComputedStyle(el);
+    if (c.position !== 'fixed' || c.display === 'none' || c.visibility === 'hidden' || parseFloat(c.opacity) < 0.05) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < innerWidth * 0.9 || r.height < innerHeight * 0.9 || (el.innerText || '').trim()) continue;
+    if (el.closest('[role=dialog],[aria-modal=true]') || el.parentElement.closest('[data-gk-bg]')) continue;
+    el.setAttribute('data-gk-bg', String(out.length)); out.push(out.length); }
+  if (out.length) { const st = document.createElement('style'); st.id = 'gk-bg-only';
+    st.textContent = 'body *{visibility:hidden!important} [data-gk-bg],[data-gk-bg] *{visibility:visible!important}';
+    document.head.appendChild(st); }
+  return out.length; }"""
+
+TILE_BG_JS = """(png) => { document.getElementById('gk-bg-only').remove();
+  const els = [...document.querySelectorAll('[data-gk-bg]')], first = els[0], c = getComputedStyle(first);
+  const d = document.createElement('div');
+  d.style.cssText = 'position:absolute;left:0;top:0;width:100%;pointer-events:none;background:url(' + png +
+    ') repeat-y 0 0 / 100% ' + innerHeight + 'px;z-index:' + (c.zIndex === 'auto' ? '0' : c.zIndex) +
+    ';height:' + document.documentElement.scrollHeight + 'px';
+  first.parentElement.insertBefore(d, first);
+  if (getComputedStyle(document.body).position === 'static') document.body.style.position = 'relative';
+  for (const e of els) e.style.setProperty('visibility', 'hidden', 'important'); }"""
+
+
 def replay_html(html: str) -> str:
     """The captured page as it was, its own scripts included, for screenshots in a browser whose every
     request is answered from the database (or refused). Only redirects and consent pop-ups are removed."""
@@ -853,6 +878,11 @@ def render_screens(store: Store, snap: dict, out: Path, limit: int = 40, width: 
                 page.evaluate(WAIT_IMAGES_JS)           # every image (and font) drawn before the shot
                 page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 page.wait_for_timeout(300)
+                if page.evaluate(FIXED_BG_JS):          # repeat a window-fixed background down the page
+                    import base64
+                    page.evaluate("() => scrollTo(0, 0)")
+                    png = page.screenshot(animations="disabled")
+                    page.evaluate(TILE_BG_JS, "data:image/png;base64," + base64.b64encode(png).decode())
                 hidden = page.evaluate(HIDDEN_WORDS_JS)
                 if hidden:                              # something faded again meanwhile: once more
                     page.evaluate(REVEAL_JS, not replay)
